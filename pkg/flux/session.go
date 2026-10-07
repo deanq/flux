@@ -77,6 +77,20 @@ func (q quicConn) openData(ctx context.Context) (io.WriteCloser, error) {
 func (q quicConn) acceptControl(ctx context.Context) (io.ReadWriteCloser, error) {
 	return q.c.AcceptStream(ctx)
 }
-func (q quicConn) acceptData(ctx context.Context) (io.Reader, error) {
-	return q.c.AcceptUniStream(ctx)
+func (q quicConn) acceptData(ctx context.Context) (io.ReadCloser, error) {
+	rs, err := q.c.AcceptUniStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return recvStream{rs}, nil
+}
+
+// recvStream adapts a *quic.ReceiveStream (which has no Close) to io.ReadCloser;
+// Close cancels the read so a parked reader unblocks on teardown.
+type recvStream struct{ rs *quic.ReceiveStream }
+
+func (r recvStream) Read(p []byte) (int, error) { return r.rs.Read(p) }
+func (r recvStream) Close() error {
+	r.rs.CancelRead(0)
+	return nil
 }

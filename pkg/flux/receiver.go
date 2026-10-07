@@ -27,6 +27,9 @@ type recvFile struct {
 func (rf *recvFile) writeChunk(idx uint64, data []byte, chunkSize int64) (wrote int, err error) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
+	if idx >= rf.received.Len() {
+		return 0, &ProtocolError{Op: "writeChunk", Err: fmt.Errorf("chunk index %d out of range for %q (%d chunks)", idx, rf.finalPath, rf.received.Len())}
+	}
 	if rf.received.Get(idx) {
 		return 0, nil // duplicate; already have it
 	}
@@ -67,6 +70,11 @@ func (rf *recvFile) finalize() error {
 			return fmt.Errorf("flux: creating empty %q: %w", rf.finalPath, err)
 		}
 	} else {
+		// Trim any stale tail left by a prior, larger .part (e.g. the source
+		// shrank between runs) so the whole-file hash covers exactly Size bytes.
+		if err := os.Truncate(rf.partPath, rf.entry.Size); err != nil {
+			return fmt.Errorf("flux: truncating %q: %w", rf.partPath, err)
+		}
 		sum, err := hashFileAt(rf.partPath)
 		if err != nil {
 			return err
@@ -166,7 +174,6 @@ func runReceiver(ctx context.Context, rc recvConn, dest string, cfg config, prog
 	// stMu guards the live counters below once reader goroutines start.
 	var stMu sync.Mutex
 	pending := 0 // non-dir files not yet finalized
-	received := 0
 	var bytesDone int64
 
 	for _, e := range m.Files {
@@ -245,6 +252,20 @@ func runReceiver(ctx context.Context, rc recvConn, dest string, cfg config, prog
 	errCh := make(chan error, cfg.streams+2)
 	var wg sync.WaitGroup
 
+	// Track accepted data streams so teardown can close them. Closing a stream
+	// unblocks a reader goroutine parked in ReadFrame; a canceled context alone
+	// does not, because ReadFrame has no context.
+	var streamsMu sync.Mutex
+	var dataStreams []io.ReadCloser
+	closeStreams := func() {
+		streamsMu.Lock()
+		defer streamsMu.Unlock()
+		for _, ds := range dataStreams {
+			ds.Close()
+		}
+	}
+	var completedOK bool // true once every file finalized (vs. a fatal error)
+
 	readLoop := func(ds io.Reader) error {
 		for {
 			f, rerr := ReadFrame(ds)
@@ -265,25 +286,26 @@ func runReceiver(ctx context.Context, rc recvConn, dest string, cfg config, prog
 			if n == 0 {
 				continue // duplicate
 			}
-			var justFinalized bool
 			if rf.complete() {
 				if ferr := rf.finalize(); ferr != nil {
 					return ferr
 				}
-				justFinalized = true
+				stMu.Lock()
+				pending--
+				allDone := pending == 0
+				bytesDone += int64(n)
+				completedOK = completedOK || allDone
+				stMu.Unlock()
+				emit()
+				if allDone {
+					signalDone()
+				}
+				continue
 			}
 			stMu.Lock()
-			received++
 			bytesDone += int64(n)
-			if justFinalized {
-				pending--
-			}
-			allDone := received >= totalNeeded
 			stMu.Unlock()
 			emit()
-			if allDone {
-				signalDone()
-			}
 		}
 	}
 
@@ -295,14 +317,17 @@ func runReceiver(ctx context.Context, rc recvConn, dest string, cfg config, prog
 			if aerr != nil {
 				return
 			}
+			streamsMu.Lock()
+			dataStreams = append(dataStreams, ds)
+			streamsMu.Unlock()
 			wg.Add(1)
-			go func(ds io.Reader) {
+			go func(ds io.ReadCloser) {
 				defer wg.Done()
-				if c, ok := ds.(io.Closer); ok {
-					defer c.Close()
-				}
 				if err := readLoop(ds); err != nil {
-					errCh <- err
+					select {
+					case errCh <- err: // record the first fatal error
+					default:
+					}
 					signalDone()
 				}
 			}(ds)
@@ -313,19 +338,27 @@ func runReceiver(ctx context.Context, rc recvConn, dest string, cfg config, prog
 	case <-done:
 	case <-ctx.Done():
 		cancel()
+		closeStreams()
 		wg.Wait()
 		_ = rec.Save(resumeDir) // persist progress for a later resume
 		return ctx.Err()
 	}
 
 	cancel()
+	closeStreams()
 	wg.Wait()
 
-	select {
-	case ferr := <-errCh:
+	stMu.Lock()
+	success := completedOK
+	stMu.Unlock()
+	if !success {
 		_ = rec.Save(resumeDir)
-		return ferr
-	default:
+		select {
+		case ferr := <-errCh:
+			return ferr
+		default:
+			return protoErr("receiver", fmt.Errorf("transfer ended before completion"))
+		}
 	}
 
 	return finishReceiver(ctrl, resumeDir, rec)

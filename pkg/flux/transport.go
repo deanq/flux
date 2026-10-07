@@ -17,9 +17,10 @@ type sendConn interface {
 // streams the sender opens.
 type recvConn interface {
 	acceptControl(ctx context.Context) (io.ReadWriteCloser, error)
-	// acceptData returns io.Reader (not ReadCloser): a QUIC receive stream has
-	// no Close. Readers close it only if it also implements io.Closer.
-	acceptData(ctx context.Context) (io.Reader, error)
+	// acceptData returns an io.ReadCloser whose Close must unblock any reader
+	// parked in Read (for QUIC, via CancelRead), so the receiver can tear down
+	// cleanly on cancellation without waiting for the sender.
+	acceptData(ctx context.Context) (io.ReadCloser, error)
 }
 
 // memPeer is an in-memory transport endpoint used in tests. A stream opened on
@@ -63,4 +64,4 @@ func (p *memPeer) openData(ctx context.Context) (io.WriteCloser, error)        {
 func (p *memPeer) acceptControl(ctx context.Context) (io.ReadWriteCloser, error) {
 	return p.accept(ctx)
 }
-func (p *memPeer) acceptData(ctx context.Context) (io.Reader, error) { return p.accept(ctx) }
+func (p *memPeer) acceptData(ctx context.Context) (io.ReadCloser, error) { return p.accept(ctx) }
