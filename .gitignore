@@ -1,0 +1,4 @@
+# Flux build artifacts
+flux
+*.test
+.superpowers/

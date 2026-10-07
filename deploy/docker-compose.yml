@@ -1,0 +1,25 @@
+# Flux signaling + TURN server.
+#
+#   TURN_PUBLIC_IP=<this host's public IP> docker compose -f deploy/docker-compose.yml up --build
+#
+# Put a TLS-terminating reverse proxy (Caddy/nginx) in front of :8080 to serve
+# wss:// in production. TURN must be reachable on UDP :3478 from both peers.
+services:
+  flux-signal:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command:
+      - --addr=:8080
+      - --turn-addr=:3478
+      - --turn-public-ip=${TURN_PUBLIC_IP:?set TURN_PUBLIC_IP to this host's public IP}
+    environment:
+      # Defaults to https://api.runpod.io/graphql; override for staging.
+      RUNPOD_GRAPHQL_URL: ${RUNPOD_GRAPHQL_URL:-https://api.runpod.io/graphql}
+      # TURN static credentials peers use in their --turn flag (user:pass).
+      FLUX_TURN_USER: ${FLUX_TURN_USER:-flux}
+      FLUX_TURN_PASSWORD: ${FLUX_TURN_PASSWORD:-flux}
+    ports:
+      - "8080:8080/tcp"
+      - "3478:3478/udp"
+    restart: unless-stopped
