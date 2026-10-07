@@ -54,6 +54,12 @@ func WriteFrame(w io.Writer, f Frame) error {
 func ReadFrame(r io.Reader) (Frame, error) {
 	hdr := make([]byte, frameHeaderSize)
 	if _, err := io.ReadFull(r, hdr); err != nil {
+		// A clean stream close at a frame boundary (zero bytes read) is io.EOF
+		// and is returned verbatim so callers can distinguish "stream done"
+		// from truncation (io.ErrUnexpectedEOF → ProtocolError).
+		if err == io.EOF {
+			return Frame{}, io.EOF
+		}
 		return Frame{}, protoErr("ReadFrame.header", err)
 	}
 	f := Frame{
