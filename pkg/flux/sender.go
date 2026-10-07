@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 const maxChunkRetries = 3
@@ -88,7 +89,7 @@ func runSender(ctx context.Context, sc sendConn, root string, paths []string, cf
 	}
 
 	if totalNeeded == 0 {
-		return awaitAllDone(ctrl)
+		return awaitAllDone(ctx, ctrl)
 	}
 
 	wctx, cancel := context.WithCancel(ctx)
@@ -177,12 +178,30 @@ func runSender(ctx context.Context, sc sendConn, root string, paths []string, cf
 	if firstErr != nil {
 		return firstErr
 	}
-	return awaitAllDone(ctrl)
+	return awaitAllDone(ctx, ctrl)
 }
 
-func awaitAllDone(ctrl io.ReadWriter) error {
+type readDeadliner interface {
+	SetReadDeadline(time.Time) error
+}
+
+func awaitAllDone(ctx context.Context, ctrl io.ReadWriter) error {
+	if d, ok := ctrl.(readDeadliner); ok {
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			select {
+			case <-ctx.Done():
+				d.SetReadDeadline(time.Now()) // unblock the pending read
+			case <-stop:
+			}
+		}()
+	}
 	msg, err := ReadControl(ctrl)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 	ad, ok := msg.(*AllDone)

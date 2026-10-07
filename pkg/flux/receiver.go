@@ -245,7 +245,7 @@ func runReceiver(ctx context.Context, rc recvConn, dest string, cfg config, prog
 	errCh := make(chan error, cfg.streams+2)
 	var wg sync.WaitGroup
 
-	readLoop := func(ds io.ReadCloser) error {
+	readLoop := func(ds io.Reader) error {
 		for {
 			f, rerr := ReadFrame(ds)
 			if rerr == io.EOF {
@@ -296,9 +296,11 @@ func runReceiver(ctx context.Context, rc recvConn, dest string, cfg config, prog
 				return
 			}
 			wg.Add(1)
-			go func(ds io.ReadCloser) {
+			go func(ds io.Reader) {
 				defer wg.Done()
-				defer ds.Close()
+				if c, ok := ds.(io.Closer); ok {
+					defer c.Close()
+				}
 				if err := readLoop(ds); err != nil {
 					errCh <- err
 					signalDone()
