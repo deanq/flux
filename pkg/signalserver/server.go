@@ -31,7 +31,10 @@ type peer struct {
 	fingerprint string
 	ufrag       string
 	pwd         string
-	send        chan []byte
+
+	mu     sync.Mutex
+	send   chan []byte
+	closed bool
 }
 
 func (p *peer) paired() signalproto.Paired {
@@ -105,9 +108,13 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 
 	// Relay loop: forward candidates/ready to the current partner.
 	for {
-		msg, err := readMsg(ctx, conn)
+		_, b, err := conn.Read(ctx)
 		if err != nil {
-			return
+			return // connection closed or broken
+		}
+		msg, derr := signalproto.Decode(b)
+		if derr != nil {
+			continue // skip an unknown/undecodable frame rather than drop the peer
 		}
 		partner := s.partner(roomKey, self)
 		if partner == nil {
@@ -162,7 +169,7 @@ func (s *Server) partner(key string, self *peer) *peer {
 func (s *Server) leave(key string, self *peer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	close(self.send)
+	self.close()
 	rm := s.rooms[key]
 	if rm == nil {
 		return
@@ -180,10 +187,27 @@ func (p *peer) enqueue(msg any) {
 	if err != nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return // partner already left; nothing to deliver to
+	}
 	select {
 	case p.send <- b:
 	default: // drop if the peer's buffer is full; it will retry/gather again
 	}
+}
+
+// close stops the peer's writer pump. It is idempotent and safe to race with
+// enqueue: both take p.mu, so a send never hits a closed channel.
+func (p *peer) close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	p.closed = true
+	close(p.send)
 }
 
 func readHello(ctx context.Context, conn *websocket.Conn) (signalproto.Hello, error) {

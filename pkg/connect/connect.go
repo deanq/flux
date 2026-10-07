@@ -199,13 +199,30 @@ func quicOverICE(ctx context.Context, role signalproto.Role, iceConn *ice.Conn, 
 	qconf := &quic.Config{KeepAlivePeriod: 15 * time.Second}
 
 	if role == signalproto.RoleSender {
-		return tr.Dial(ctx, iceConn.RemoteAddr(), clientTLS(cert, peerFP), qconf)
+		conn, err := tr.Dial(ctx, iceConn.RemoteAddr(), clientTLS(cert, peerFP), qconf)
+		if err != nil {
+			tr.Close()
+			return nil, err
+		}
+		// Release the transport (and its ICE socket) when the conn closes.
+		go func() { <-conn.Context().Done(); tr.Close() }()
+		return conn, nil
 	}
+
 	ln, err := tr.Listen(serverTLS(cert, peerFP), qconf)
 	if err != nil {
+		tr.Close()
 		return nil, fmt.Errorf("connect: QUIC listen: %w", err)
 	}
-	return ln.Accept(ctx)
+	conn, err := ln.Accept(ctx)
+	if err != nil {
+		ln.Close()
+		tr.Close()
+		return nil, err
+	}
+	// The accepted conn outlives the listener; tear both down with the conn.
+	go func() { <-conn.Context().Done(); ln.Close(); tr.Close() }()
+	return conn, nil
 }
 
 func candidateTypes(urls []*stun.URI) []ice.CandidateType {

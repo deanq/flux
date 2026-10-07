@@ -129,12 +129,20 @@ func TestDuplicateRoleRejected(t *testing.T) {
 	s2 := dial(t, url, "k")
 	sendMsg(t, s1, signalproto.Hello{Code: "room", Role: signalproto.RoleSender, Fingerprint: "1"})
 	sendMsg(t, s2, signalproto.Hello{Code: "room", Role: signalproto.RoleSender, Fingerprint: "2"})
-	got, err := recvMsg(t, s2, 3*time.Second)
-	if err != nil {
-		t.Fatalf("second sender recv: %v", err)
+	// Whichever handler joins second is rejected; the ordering is not
+	// deterministic, so assert that exactly one of the two gets an Error.
+	errors := 0
+	for _, c := range []*websocket.Conn{s1, s2} {
+		got, err := recvMsg(t, c, time.Second)
+		if err != nil {
+			continue // accepted peer: no message, times out
+		}
+		if _, ok := got.(signalproto.Error); ok {
+			errors++
+		}
 	}
-	if _, ok := got.(signalproto.Error); !ok {
-		t.Fatalf("expected Error for duplicate role, got %#v", got)
+	if errors != 1 {
+		t.Fatalf("expected exactly one duplicate-role rejection, got %d", errors)
 	}
 }
 

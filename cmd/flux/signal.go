@@ -70,6 +70,10 @@ func startTURN(addr, publicIP string) (func(), error) {
 	if publicIP == "" {
 		return nil, fmt.Errorf("--turn-public-ip is required when --turn-addr is set")
 	}
+	relayIP := net.ParseIP(publicIP)
+	if relayIP == nil {
+		return nil, fmt.Errorf("--turn-public-ip %q is not a valid IP address", publicIP)
+	}
 	udp, err := net.ListenPacket("udp4", addr)
 	if err != nil {
 		return nil, fmt.Errorf("turn listen on %q: %w", addr, err)
@@ -91,7 +95,7 @@ func startTURN(addr, publicIP string) (func(), error) {
 		PacketConnConfigs: []turn.PacketConnConfig{{
 			PacketConn: udp,
 			RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{
-				RelayAddress: net.ParseIP(publicIP),
+				RelayAddress: relayIP,
 				Address:      "0.0.0.0",
 			},
 		}},
