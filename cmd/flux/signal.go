@@ -14,17 +14,33 @@ import (
 	"github.com/runpod/flux/pkg/signalserver"
 )
 
+// devValidator accepts any non-empty API key and maps every peer to one
+// account, so a single operator can test locally without real credentials.
+type devValidator struct{}
+
+func (devValidator) Validate(_ context.Context, apiKey string) (string, error) {
+	if apiKey == "" {
+		return "", fmt.Errorf("empty API key")
+	}
+	return "dev-account", nil
+}
+
 func runSignal(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("signal", flag.ContinueOnError)
 	addr := fs.String("addr", ":8080", "address for the signaling HTTP server")
 	turnAddr := fs.String("turn-addr", "", "address for an embedded TURN server (e.g. :3478); empty disables it")
 	graphqlURL := fs.String("graphql-url", envOr("RUNPOD_GRAPHQL_URL", runpodauth.DefaultEndpoint), "Runpod GraphQL endpoint for API-key validation")
 	publicIP := fs.String("turn-public-ip", envOr("FLUX_TURN_PUBLIC_IP", ""), "public IP the TURN relay advertises (required with --turn-addr)")
+	dev := fs.Bool("dev", false, "LOCAL TESTING ONLY: accept any API key and pair all peers in one account (no GraphQL validation)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	validator := runpodauth.GraphQLValidator{Endpoint: *graphqlURL}
+	var validator runpodauth.Validator = runpodauth.GraphQLValidator{Endpoint: *graphqlURL}
+	if *dev {
+		fmt.Fprintln(os.Stderr, "flux: WARNING: --dev accepts any API key (local testing only)")
+		validator = devValidator{}
+	}
 	srv := signalserver.New(validator)
 	httpSrv := &http.Server{Addr: *addr, Handler: srv.Handler()}
 

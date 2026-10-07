@@ -14,18 +14,8 @@ trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$WORK"' EXIT
 echo "==> building flux"
 go build -o "$WORK/flux" ./cmd/flux
 
-# Mock Runpod GraphQL: any key resolves to one account (same-account pairing).
-echo "==> starting mock GraphQL validator"
-cat > "$WORK/gql.go" <<'GO'
-package main
-import ("net/http";"os";"fmt")
-func main(){ http.HandleFunc("/",func(w http.ResponseWriter,r *http.Request){fmt.Fprint(w,`{"data":{"myself":{"id":"acct"}}}`)}); http.ListenAndServe(os.Args[1],nil) }
-GO
-( cd "$WORK" && go run gql.go 127.0.0.1:18090 ) &
-sleep 1
-
-echo "==> starting signaling server on :18080"
-"$WORK/flux" signal --addr 127.0.0.1:18080 --graphql-url http://127.0.0.1:18090 &
+echo "==> starting signaling server on :18080 (--dev: no real API key needed)"
+"$WORK/flux" signal --addr 127.0.0.1:18080 --dev &
 sleep 1
 
 SRC="$WORK/src"; DST="$WORK/dst"; mkdir -p "$SRC" "$DST"
