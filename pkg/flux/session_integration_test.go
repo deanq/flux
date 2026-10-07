@@ -232,7 +232,11 @@ func TestReceiverCancelMidTransferLeavesResume(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); recvErr = runReceiver(ctx, recv, dest, cfg, rprog); close(rprog) }()
-	go func() { defer wg.Done(); runSender(ctx, &slowConn{sendConn: send}, srcRoot, []string{"big.bin"}, cfg, sprog); close(sprog) }()
+	go func() {
+		defer wg.Done()
+		runSender(ctx, &slowConn{sendConn: send}, srcRoot, []string{"big.bin"}, cfg, sprog)
+		close(sprog)
+	}()
 	go func() {
 		for range sprog {
 		}

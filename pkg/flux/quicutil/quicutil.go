@@ -70,12 +70,12 @@ func tlsConfigs(t *testing.T) (serverConf, clientConf *tls.Config) {
 	t.Helper()
 	cert := selfSignedCert(t)
 	return &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			NextProtos:   []string{testALPN},
-		}, &tls.Config{
-			InsecureSkipVerify: true, // test-only; SP2 pins the brokered fingerprint
-			NextProtos:         []string{testALPN},
-		}
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{testALPN},
+	}, &tls.Config{
+		InsecureSkipVerify: true, // test-only; SP2 pins the brokered fingerprint
+		NextProtos:         []string{testALPN},
+	}
 }
 
 func selfSignedCert(t *testing.T) tls.Certificate {

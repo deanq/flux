@@ -12,8 +12,8 @@ type workItem struct {
 // next; a failed send is returned with requeue so another worker retries it.
 // next blocks until an item is available or the queue is drained and closed.
 type scheduler struct {
-	mu        sync.Mutex
-	cond      *sync.Cond
+	mu          sync.Mutex
+	cond        *sync.Cond
 	queue       []workItem
 	outstanding int  // items handed out but not yet acked/requeued
 	closed      bool // no more items will ever be added

@@ -14,7 +14,9 @@ type ProtocolError struct {
 	Err error
 }
 
-func (e *ProtocolError) Error() string { return fmt.Sprintf("flux: protocol error in %s: %v", e.Op, e.Err) }
+func (e *ProtocolError) Error() string {
+	return fmt.Sprintf("flux: protocol error in %s: %v", e.Op, e.Err)
+}
 func (e *ProtocolError) Unwrap() error { return e.Err }
 
 func protoErr(op string, err error) *ProtocolError { return &ProtocolError{Op: op, Err: err} }
