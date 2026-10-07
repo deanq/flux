@@ -29,7 +29,13 @@ type Server struct {
 type peer struct {
 	role        signalproto.Role
 	fingerprint string
+	ufrag       string
+	pwd         string
 	send        chan []byte
+}
+
+func (p *peer) paired() signalproto.Paired {
+	return signalproto.Paired{Fingerprint: p.fingerprint, Ufrag: p.ufrag, Pwd: p.pwd}
 }
 
 type room struct {
@@ -72,7 +78,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	self := &peer{role: hello.Role, fingerprint: hello.Fingerprint, send: make(chan []byte, 16)}
+	self := &peer{role: hello.Role, fingerprint: hello.Fingerprint, ufrag: hello.Ufrag, pwd: hello.Pwd, send: make(chan []byte, 16)}
 	roomKey := accountID + "\x00" + hello.Code
 
 	other, errReason := s.join(roomKey, self)
@@ -93,8 +99,8 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 
 	// If the partner is already present, broker fingerprints both ways now.
 	if other != nil {
-		self.enqueue(signalproto.Paired{Fingerprint: other.fingerprint})
-		other.enqueue(signalproto.Paired{Fingerprint: self.fingerprint})
+		self.enqueue(other.paired())
+		other.enqueue(self.paired())
 	}
 
 	// Relay loop: forward candidates/ready to the current partner.

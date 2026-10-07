@@ -22,12 +22,16 @@ type Hello struct {
 	Code        string `json:"code"`
 	Role        Role   `json:"role"`
 	Fingerprint string `json:"fingerprint"`
+	Ufrag       string `json:"ufrag"` // ICE local username fragment
+	Pwd         string `json:"pwd"`   // ICE local password
 }
 
 // Paired tells a peer its partner has joined, carrying the partner's cert
-// fingerprint for TLS pinning.
+// fingerprint (for TLS pinning) and ICE credentials (for the agent handshake).
 type Paired struct {
 	Fingerprint string `json:"fingerprint"`
+	Ufrag       string `json:"ufrag"`
+	Pwd         string `json:"pwd"`
 }
 
 // Candidate relays one ICE candidate (as an SDP candidate line) to the peer.
