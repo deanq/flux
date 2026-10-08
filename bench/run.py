@@ -86,10 +86,14 @@ def verify(fleet: Fleet, recv: Pod, dstfile: str, want_sha: str) -> bool:
 
 # -- per-tool transfer runners: return seconds, raise on failure -------------
 
-# QUIC_GO_DISABLE_GSO: coalesced UDP sends (GSO) get black-holed through
-# Runpod's public-UDP DNAT across datacenters; disabling it keeps QUIC on
-# single-datagram sends that traverse the NAT reliably.
-FLUX_ENV = "QUIC_GO_DISABLE_GSO=true QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true"
+# Flux uses its default QUIC settings (which perform well on clean paths). GSO is
+# only disabled when BENCH_DISABLE_GSO=1, for the cross-DC public-UDP path where
+# coalesced sends get black-holed; forcing it off on clean paths hurts nothing
+# measurable but isn't the default here.
+import os as _os
+FLUX_ENV = "QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true"
+if _os.environ.get("BENCH_DISABLE_GSO") == "1":
+    FLUX_ENV += " QUIC_GO_DISABLE_GSO=true"
 
 
 def run_flux(fleet: Fleet, s: Pod, r: Pod, src: str, dstdir: str, dstfile: str) -> float:
@@ -135,21 +139,28 @@ def run_rclone(fleet: Fleet, s: Pod, r: Pod, src: str, dstdir: str, dstfile: str
 
 
 def run_croc(fleet: Fleet, s: Pod, r: Pod, src: str, dstdir: str, dstfile: str) -> float:
+    # croc over a non-TTY ssh session treats piped stdin as the payload, so feed
+    # the file via stdin deterministically rather than fighting arg parsing.
     relay_addr = f"{r.public_ip}:{r.croc_port}"
     code = "fluxbench-code-123"
     relay = fleet.ssh_bg(r, "croc relay --ports 9009")
     recv = None
     try:
         time.sleep(2)
-        recv = fleet.ssh_bg(r, f"cd {dstdir} && CROC_SECRET={code} croc --relay {relay_addr} --yes {code}")
+        recv = fleet.ssh_bg(r, f"cd {dstdir} && croc --relay {relay_addr} --yes {code} "
+                               f">/root/croc_recv.log 2>&1")
         time.sleep(1)
+        # A pty makes croc use file-mode (non-tty stdin is treated as the payload,
+        # which yields "Sending 0 files").
         t0 = time.monotonic()
-        res = sh(fleet, s, f"CROC_SECRET={code} croc --relay {relay_addr} send --code {code} {src} "
-                           f">/root/croc_send.log 2>&1", timeout=1800, check=False)
+        res = fleet.ssh(s, f"croc --relay {relay_addr} send --code {code} {src} "
+                           f">/root/croc_send.log 2>&1", timeout=1800, check=False, tty=True)
         dt = time.monotonic() - t0
         if res.returncode != 0:
             slog = sh(fleet, s, "tail -3 /root/croc_send.log", check=False).stdout
             raise RuntimeError(f"croc send rc={res.returncode}: {slog!r}")
+        # croc writes into the receiver's cwd under the source basename.
+        sh(fleet, r, f"mv {dstdir}/{Path(src).name} {dstfile} 2>/dev/null || true", check=False)
         return dt
     finally:
         _kill(recv)

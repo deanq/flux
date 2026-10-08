@@ -137,9 +137,13 @@ class Fleet:
         except Exception:
             return False
 
-    def ssh(self, pod: Pod, cmd: str, timeout: int = 1800, check: bool = True) -> subprocess.CompletedProcess:
-        r = subprocess.run(self._ssh_base(pod) + [cmd],
-                           capture_output=True, text=True, timeout=timeout)
+    def ssh(self, pod: Pod, cmd: str, timeout: int = 1800, check: bool = True,
+            tty: bool = False) -> subprocess.CompletedProcess:
+        base = self._ssh_base(pod)
+        if tty:
+            base = base[:1] + ["-tt"] + base[1:]  # force a pty (e.g. croc file-mode)
+        r = subprocess.run(base + [cmd], capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
         if check and r.returncode != 0:
             raise RuntimeError(f"ssh {pod.name} `{cmd[:60]}` failed:\n{r.stderr}")
         return r

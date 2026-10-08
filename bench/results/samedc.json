@@ -1,0 +1,273 @@
+{
+  "meta": {
+    "recv_dc": "US-KS-2",
+    "send_dc": "US-KS-2",
+    "cross_dc": false,
+    "instance": "cpu3c-2-4",
+    "timestamp": "2026-10-08T05:01:58Z",
+    "iperf_mibps": 315.8388840901069
+  },
+  "results": [
+    {
+      "tool": "flux",
+      "size": "512MiB-ram",
+      "rep": 0,
+      "error": "flux send rc=1 send:'\\nflux: sent   0.8% (0/1 files, 4.0MiB/512.0MiB, 3.8 MiB/s)   \\nflux: sent   1.6% (0/1 files, 8.0MiB/512.0MiB, 7.5 MiB/s)   \\nflux: sent   2.3% (0/1 files, 12.0MiB/512.0MiB, 11.2 "
+    },
+    {
+      "tool": "flux",
+      "size": "512MiB-ram",
+      "rep": 1,
+      "error": "flux send rc=1 send:'\\nflux: sent   0.8% (0/1 files, 4.0MiB/512.0MiB, 3.8 MiB/s)   \\nflux: sent   1.6% (0/1 files, 8.0MiB/512.0MiB, 7.7 MiB/s)   \\nflux: sent   2.3% (0/1 files, 12.0MiB/512.0MiB, 11.5 "
+    },
+    {
+      "tool": "flux",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 2,
+      "seconds": 6.675656332634389,
+      "mibps": 76.69657850675355,
+      "ok": true
+    },
+    {
+      "tool": "scp",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 0,
+      "seconds": 4.666720290668309,
+      "mibps": 109.71302501754992,
+      "ok": true
+    },
+    {
+      "tool": "scp",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 1,
+      "seconds": 4.285707208327949,
+      "mibps": 119.46686395306848,
+      "ok": true
+    },
+    {
+      "tool": "scp",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 2,
+      "seconds": 4.615983000025153,
+      "mibps": 110.91895269051251,
+      "ok": true
+    },
+    {
+      "tool": "rsync",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 0,
+      "seconds": 5.678915208205581,
+      "mibps": 90.15806386054166,
+      "ok": true
+    },
+    {
+      "tool": "rsync",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 1,
+      "seconds": 5.124569499865174,
+      "mibps": 99.91083153686775,
+      "ok": true
+    },
+    {
+      "tool": "rsync",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 2,
+      "seconds": 5.106723374687135,
+      "mibps": 100.25998324833246,
+      "ok": true
+    },
+    {
+      "tool": "rclone",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 0,
+      "seconds": 3.2527324995025992,
+      "mibps": 157.40611934067556,
+      "ok": true
+    },
+    {
+      "tool": "rclone",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 1,
+      "seconds": 3.421889250166714,
+      "mibps": 149.62494767329346,
+      "ok": true
+    },
+    {
+      "tool": "rclone",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 2,
+      "seconds": 3.2671062499284744,
+      "mibps": 156.71360550677196,
+      "ok": true
+    },
+    {
+      "tool": "croc",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 0,
+      "seconds": 0.8759153336286545,
+      "mibps": 584.531381450919,
+      "ok": false
+    },
+    {
+      "tool": "croc",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 1,
+      "seconds": 0.9000980826094747,
+      "mibps": 568.826897748366,
+      "ok": false
+    },
+    {
+      "tool": "croc",
+      "size": "512MiB-ram",
+      "size_bytes": 536870912,
+      "rep": 2,
+      "seconds": 0.8941796254366636,
+      "mibps": 572.591888067199,
+      "ok": false
+    },
+    {
+      "tool": "flux",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 0,
+      "seconds": 12.574565750546753,
+      "mibps": 81.43422367929291,
+      "ok": true
+    },
+    {
+      "tool": "flux",
+      "size": "1024MiB-ram",
+      "rep": 1,
+      "error": "flux send rc=1 send:'\\nflux: sent   0.4% (0/1 files, 4.0MiB/1.0GiB, 2.1 MiB/s)   \\nflux: sent   0.8% (0/1 files, 8.0MiB/1.0GiB, 4.3 MiB/s)   \\nflux: sent   1.2% (0/1 files, 12.0MiB/1.0GiB, 6.4 MiB/s) "
+    },
+    {
+      "tool": "flux",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 2,
+      "seconds": 12.485811833292246,
+      "mibps": 82.0130892305777,
+      "ok": true
+    },
+    {
+      "tool": "scp",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 0,
+      "seconds": 7.887136458419263,
+      "mibps": 129.83165758555035,
+      "ok": true
+    },
+    {
+      "tool": "scp",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 1,
+      "seconds": 7.796394874341786,
+      "mibps": 131.34275732621248,
+      "ok": true
+    },
+    {
+      "tool": "scp",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 2,
+      "seconds": 8.331389375030994,
+      "mibps": 122.90867151989167,
+      "ok": true
+    },
+    {
+      "tool": "rsync",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 0,
+      "seconds": 8.918128250166774,
+      "mibps": 114.82230029388181,
+      "ok": true
+    },
+    {
+      "tool": "rsync",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 1,
+      "seconds": 8.894069749861956,
+      "mibps": 115.13289515363802,
+      "ok": true
+    },
+    {
+      "tool": "rsync",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 2,
+      "seconds": 8.98621491715312,
+      "mibps": 113.95231579041831,
+      "ok": true
+    },
+    {
+      "tool": "rclone",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 0,
+      "seconds": 5.45547083299607,
+      "mibps": 187.70148926589223,
+      "ok": true
+    },
+    {
+      "tool": "rclone",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 1,
+      "seconds": 5.484437833540142,
+      "mibps": 186.71011160664753,
+      "ok": true
+    },
+    {
+      "tool": "rclone",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 2,
+      "seconds": 5.466717042028904,
+      "mibps": 187.31534705881816,
+      "ok": true
+    },
+    {
+      "tool": "croc",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 0,
+      "seconds": 0.8864814583212137,
+      "mibps": 1155.128503126522,
+      "ok": false
+    },
+    {
+      "tool": "croc",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 1,
+      "seconds": 0.8791422499343753,
+      "mibps": 1164.7716852152628,
+      "ok": false
+    },
+    {
+      "tool": "croc",
+      "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
+      "rep": 2,
+      "seconds": 0.8917847918346524,
+      "mibps": 1148.2590972350445,
+      "ok": false
+    }
+  ]
+}
