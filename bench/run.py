@@ -86,18 +86,26 @@ def verify(fleet: Fleet, recv: Pod, dstfile: str, want_sha: str) -> bool:
 
 # -- per-tool transfer runners: return seconds, raise on failure -------------
 
+# QUIC_GO_DISABLE_GSO: coalesced UDP sends (GSO) get black-holed through
+# Runpod's public-UDP DNAT across datacenters; disabling it keeps QUIC on
+# single-datagram sends that traverse the NAT reliably.
+FLUX_ENV = "QUIC_GO_DISABLE_GSO=true QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true"
+
+
 def run_flux(fleet: Fleet, s: Pod, r: Pod, src: str, dstdir: str, dstfile: str) -> float:
-    recv = fleet.ssh_bg(r, f"flux recv {dstdir} --direct --listen :7000 --cert {CERT} --key {KEY}")
+    recv = fleet.ssh_bg(r, f"{FLUX_ENV} flux recv {dstdir} --direct --listen :7000 "
+                           f"--cert {CERT} --key {KEY} >/root/flux_recv.log 2>&1")
     try:
-        time.sleep(2)
+        time.sleep(3)
         peer = f"{r.public_ip}:{r.udp_port}"
         t0 = time.monotonic()
-        res = sh(fleet, s, f"flux send {src} --direct --peer {peer} --cert {CERT} --key {KEY} "
+        res = sh(fleet, s, f"{FLUX_ENV} flux send {src} --direct --peer {peer} --cert {CERT} --key {KEY} "
                            f">/root/flux_send.log 2>&1", timeout=1800, check=False)
         dt = time.monotonic() - t0
         if res.returncode != 0:
-            slog = sh(fleet, s, "tail -3 /root/flux_send.log", check=False).stdout
-            raise RuntimeError(f"flux send rc={res.returncode}: {slog!r}")
+            slog = sh(fleet, s, "tail -2 /root/flux_send.log", check=False).stdout
+            rlog = sh(fleet, r, "tail -2 /root/flux_recv.log", check=False).stdout
+            raise RuntimeError(f"flux send rc={res.returncode} send:{slog!r} recv:{rlog!r}")
         return dt
     finally:
         _kill(recv)
@@ -182,9 +190,18 @@ def main() -> int:
         tools = ["flux", "scp"]
         reps = 1
     else:
-        sizes = [("1GiB-ram", 1024, "/dev/shm"), ("5GiB-disk", 5120, "/root")]
+        sizes = [("512MiB-ram", 512, "/dev/shm"), ("2GiB-ram", 2048, "/dev/shm")]
         tools = ["flux", "scp", "rsync", "rclone", "croc"]
         reps = 3
+
+    # Optional env overrides (handy for quick cross-DC validation runs).
+    if os.environ.get("BENCH_SIZES_MIB"):
+        sizes = [(f"{m}MiB-ram", int(m), "/dev/shm") for m in os.environ["BENCH_SIZES_MIB"].split(",")]
+    if os.environ.get("BENCH_TOOLS"):
+        tools = os.environ["BENCH_TOOLS"].split(",")
+    if os.environ.get("BENCH_REPS"):
+        reps = int(os.environ["BENCH_REPS"])
+    want_cross = os.environ.get("BENCH_CROSS", "0" if smoke else "1") == "1"
 
     flux_linux = build_flux("linux", "flux-linux-amd64")
     native = build_flux(None, "flux-native")
@@ -196,7 +213,7 @@ def main() -> int:
     meta: dict = {}
     try:
         print("provisioning pods ...", flush=True)
-        recv, send = fleet.create_pair("flux-bench", want_cross_dc=not smoke)
+        recv, send = fleet.create_pair("flux-bench", want_cross_dc=want_cross)
         for p in (recv, send):
             fleet.wait_ready(p)
             print(f"  {p.name} ready: {p.public_ip} ssh:{p.ssh_port} udp:{p.udp_port} "

@@ -85,6 +85,35 @@ Two `cpu3c-2-4` pods for the length of a run (~15–30 min including setup) is a
 few cents to well under a dollar at CPU-pod rates. The harness tears down
 promptly; check the Runpod console if a run was killed uncleanly.
 
+## Runpod networking notes (learned from this benchmark)
+
+Running a UDP/QUIC tool between Runpod pods surfaced several non-obvious facts
+worth recording:
+
+- **Public UDP works, via DNAT.** A pod created with `support_public_ip=True` and
+  a `N/udp` port gets a public `ip:publicPort` that DNATs to the container port
+  (`isIpPublic=true`). Flux `--direct` dials it; no TURN needed.
+- **Disable QUIC GSO on the cross-DC path.** quic-go's UDP generic segmentation
+  offload (coalesced sends) gets black-holed through the public-UDP DNAT between
+  datacenters — the handshake succeeds then the connection stalls with "no recent
+  network activity". The harness sets `QUIC_GO_DISABLE_GSO=true`; with it, QUIC
+  traverses the NAT reliably. (GSO is fine same-DC/LAN, so Flux leaves it on by
+  default and the benchmark disables it only for this path.)
+- **Large QUIC receive windows are essential for WAN.** A single QUIC connection
+  is throughput-limited to `window / RTT`. quic-go's default windows (a few MB)
+  cap a ~100ms path to single-digit MiB/s. Flux now sets large auto-tuning
+  windows (`pkg/connect`), which is what lets one connection fill a fat long-haul
+  link. This is a real Flux improvement that came out of the benchmark.
+- **scp is limited by SSH's own window, not TCP.** Cross-DC, `iperf3` (raw TCP)
+  reaches ~130–260 MiB/s on the same path where `scp`/`rsync` plateau near
+  ~13 MiB/s — the bottleneck is OpenSSH's internal channel flow-control window
+  over RTT, not the network. This is the gap a multi-stream/large-window transport
+  is designed to close.
+- **The public-UDP path is lossier than TCP.** Even tuned, Flux's cross-DC QUIC
+  is less consistent than TCP tools on this path (occasional connection failures,
+  throughput below the raw-TCP ceiling), consistent with UDP being policed/lossier
+  than TCP across Runpod's public IPs. See the reliability column in `report.md`.
+
 ## Caveats
 
 - CPU pods cap container disk at 20 GB, so payloads are ≤5 GiB (source +

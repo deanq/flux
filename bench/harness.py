@@ -151,11 +151,16 @@ class Fleet:
         the Popen closes the channel and SIGHUPs the remote process. Use this for
         receiver-side servers (flux recv, iperf3 -s, croc relay) so they don't die
         the instant a short-lived ssh session ends.
+
+        Local stdout/stderr are discarded: a long-running server's output must not
+        fill an unread pipe, or channel backpressure stalls the remote process
+        (and with it the transfer). Redirect the remote command to a pod-side file
+        if you need its log.
         """
         return subprocess.Popen(
             self._ssh_base(pod) + [cmd],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
     def scp_to(self, pod: Pod, local: str, remote: str) -> None:

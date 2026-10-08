@@ -70,6 +70,19 @@ def main() -> int:
         lines.append(row)
     lines.append("")
 
+    # Reliability: completed vs attempted per tool.
+    lines.append("## Reliability\n")
+    lines.append("| tool | attempts | completed | failed |")
+    lines.append("|------|----------|-----------|--------|")
+    for tool in TOOL_ORDER:
+        attempts = [r for r in results if r["tool"] == tool]
+        if not attempts:
+            continue
+        done = [r for r in attempts if r.get("ok")]
+        failed = [r for r in attempts if not r.get("ok")]
+        lines.append(f"| {tool} | {len(attempts)} | {len(done)} | {len(failed)} |")
+    lines.append("")
+
     # Integrity + failures.
     bad = [r for r in results if "error" in r]
     oks = [r for r in results if r.get("ok")]
