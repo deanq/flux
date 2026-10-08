@@ -196,7 +196,7 @@ func Connect(ctx context.Context, cfg Config) (conn *quic.Conn, err error) {
 func quicOverICE(ctx context.Context, role signalproto.Role, iceConn *ice.Conn, cert tls.Certificate, peerFP string) (*quic.Conn, error) {
 	pc := newPacketConn(iceConn, iceConn.RemoteAddr())
 	tr := &quic.Transport{Conn: pc}
-	qconf := quicConfig()
+	qconf := &quic.Config{KeepAlivePeriod: 15 * time.Second}
 
 	if role == signalproto.RoleSender {
 		conn, err := tr.Dial(ctx, iceConn.RemoteAddr(), clientTLS(cert, peerFP), qconf)

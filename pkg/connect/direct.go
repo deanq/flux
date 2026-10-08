@@ -67,22 +67,8 @@ func LoadSharedCert(certPath, keyPath string) (tls.Certificate, string, error) {
 	return cert, FingerprintOf(cert), nil
 }
 
-// quicConfig returns a QUIC config tuned for high bandwidth-delay-product WAN
-// paths: the default receive windows (a few MB) throttle a single connection to
-// window/RTT, which at ~100ms RTT caps throughput to single-digit MiB/s. Large
-// auto-tuned windows let one connection fill a fat long-haul link.
-func quicConfig() *quic.Config {
-	return &quic.Config{
-		KeepAlivePeriod:                15 * time.Second,
-		InitialStreamReceiveWindow:     4 << 20,   // 4 MiB
-		MaxStreamReceiveWindow:         64 << 20,  // 64 MiB
-		InitialConnectionReceiveWindow: 8 << 20,   // 8 MiB
-		MaxConnectionReceiveWindow:     256 << 20, // 256 MiB
-	}
-}
-
 func directQUICConfig() *quic.Config {
-	return quicConfig()
+	return &quic.Config{KeepAlivePeriod: 15 * time.Second}
 }
 
 // DialDirect connects as the QUIC client to addr (host:port), authenticating the
