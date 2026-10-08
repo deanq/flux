@@ -72,6 +72,15 @@ for range prog { /* render */ }
 if err := sess.Err(); err != nil { /* handle */ }
 ```
 
+## Benchmarks
+
+A live Runpod benchmark comparing Flux against scp/rsync/rclone/croc for large
+transfers lives in [`docs/benchmarks/`](docs/benchmarks/README.md) (methodology +
+reproduce) and [`docs/benchmarks/report.md`](docs/benchmarks/report.md) (results).
+Harness: `bench/` (`make bench`). The current results are candid — they surfaced
+real throughput/reliability gaps in Flux's transport versus mature tools; see the
+report's "What this means for Flux".
+
 ## Notes
 
 - quic-go logs `connection doesn't allow setting of receive buffer size` because
