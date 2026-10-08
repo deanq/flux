@@ -67,8 +67,35 @@ func LoadSharedCert(certPath, keyPath string) (tls.Certificate, string, error) {
 	return cert, FingerprintOf(cert), nil
 }
 
+// quicConfig tunes QUIC receive windows for high bandwidth-delay-product WAN
+// paths. The library defaults (a few hundred KB) cap a single connection to
+// window/RTT — ~0.5 MiB/s at 100ms RTT. These windows cover a ~32 MiB BDP
+// (≈320 MiB/s at 100ms) while staying small enough not to balloon memory on a
+// modest pod (an earlier 256 MiB setting OOM-crashed 4 GB CPU pods under load).
+func quicConfig() *quic.Config {
+	connMB := envMB("FLUX_QUIC_CONN_WINDOW_MB", 32)
+	streamMB := envMB("FLUX_QUIC_STREAM_WINDOW_MB", 16)
+	return &quic.Config{
+		KeepAlivePeriod:                15 * time.Second,
+		InitialStreamReceiveWindow:     streamMB << 20,
+		MaxStreamReceiveWindow:         streamMB << 20,
+		InitialConnectionReceiveWindow: connMB << 20,
+		MaxConnectionReceiveWindow:     connMB << 20,
+	}
+}
+
+func envMB(key string, def uint64) uint64 {
+	if v := os.Getenv(key); v != "" {
+		var n uint64
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
+}
+
 func directQUICConfig() *quic.Config {
-	return &quic.Config{KeepAlivePeriod: 15 * time.Second}
+	return quicConfig()
 }
 
 // DialDirect connects as the QUIC client to addr (host:port), authenticating the
