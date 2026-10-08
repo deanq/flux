@@ -81,6 +81,10 @@ func reorderArgs(args []string) []string {
 		"-signal": true, "--signal": true,
 		"-stun": true, "--stun": true,
 		"-turn": true, "--turn": true,
+		"-listen": true, "--listen": true,
+		"-peer": true, "--peer": true,
+		"-cert": true, "--cert": true,
+		"-key": true, "--key": true,
 	}
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {

@@ -32,6 +32,8 @@ func main() {
 		err = runRecv(ctx, os.Args[2:])
 	case "signal":
 		err = runSignal(ctx, os.Args[2:])
+	case "keygen":
+		err = runKeygen(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -52,6 +54,9 @@ func usage() {
 Usage:
   flux send <paths...> --code CODE [--signal URL] [--stun URL]... [--turn URL]...
   flux recv <dest>     --code CODE [--signal URL] [--stun URL]... [--turn URL]...
+  flux keygen <cert.pem> <key.pem>
+  flux send <paths...> --direct --peer HOST:PORT  --cert cert.pem --key key.pem
+  flux recv <dest>     --direct --listen ADDR     --cert cert.pem --key key.pem
   flux signal [--addr ADDR] [--turn-addr ADDR] [--graphql-url URL]
 
 Environment:

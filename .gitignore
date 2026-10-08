@@ -2,3 +2,5 @@
 flux
 *.test
 .superpowers/
+bench/.env
+bench/results/

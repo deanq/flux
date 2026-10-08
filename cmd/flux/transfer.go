@@ -2,16 +2,24 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/runpod/flux/pkg/connect"
 	"github.com/runpod/flux/pkg/flux"
 	"github.com/runpod/flux/pkg/signalproto"
 )
+
+// sharedCert is a loaded direct-mode certificate and its fingerprint.
+type sharedCert struct {
+	cert tls.Certificate
+	fp   string
+}
 
 // stringSlice collects a repeatable string flag.
 type stringSlice []string
@@ -24,14 +32,26 @@ type transferFlags struct {
 	signalURL string
 	stun      stringSlice
 	turn      stringSlice
+
+	// Direct mode (no signaling/ICE): reachable peers with a shared cert.
+	direct   bool
+	listen   string
+	peer     string
+	certFile string
+	keyFile  string
 }
 
 func bindTransferFlags(fs *flag.FlagSet) *transferFlags {
 	tf := &transferFlags{}
-	fs.StringVar(&tf.code, "code", "", "transfer code shared by both peers (required)")
+	fs.StringVar(&tf.code, "code", "", "transfer code shared by both peers (required unless --direct)")
 	fs.StringVar(&tf.signalURL, "signal", envOr("FLUX_SIGNAL_URL", "ws://localhost:8080/ws"), "signaling server URL")
 	fs.Var(&tf.stun, "stun", "STUN server URL (repeatable)")
 	fs.Var(&tf.turn, "turn", "TURN server URL as turn:host:port?user:pass (repeatable)")
+	fs.BoolVar(&tf.direct, "direct", false, "direct mode: connect to a reachable peer without signaling/ICE")
+	fs.StringVar(&tf.listen, "listen", ":7000", "direct recv: UDP address to listen on")
+	fs.StringVar(&tf.peer, "peer", "", "direct send: peer HOST:PORT to dial")
+	fs.StringVar(&tf.certFile, "cert", "", "direct mode: shared certificate PEM (from `flux keygen`)")
+	fs.StringVar(&tf.keyFile, "key", "", "direct mode: shared key PEM (from `flux keygen`)")
 	return tf
 }
 
@@ -57,6 +77,54 @@ func (tf *transferFlags) config(role signalproto.Role) (connect.Config, error) {
 	}, nil
 }
 
+func (tf *transferFlags) loadCert() (sharedCert, error) {
+	if tf.certFile == "" || tf.keyFile == "" {
+		return sharedCert{}, fmt.Errorf("--cert and --key are required in --direct mode (see `flux keygen`)")
+	}
+	cert, fp, err := connect.LoadSharedCert(tf.certFile, tf.keyFile)
+	if err != nil {
+		return sharedCert{}, err
+	}
+	return sharedCert{cert: cert, fp: fp}, nil
+}
+
+func (tf *transferFlags) senderConn(ctx context.Context) (*quic.Conn, error) {
+	if tf.direct {
+		if tf.peer == "" {
+			return nil, fmt.Errorf("--peer HOST:PORT is required in --direct mode")
+		}
+		sc, err := tf.loadCert()
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(os.Stderr, "flux: direct dial %s…\n", tf.peer)
+		return connect.DialDirect(ctx, tf.peer, sc.cert, sc.fp)
+	}
+	cfg, err := tf.config(signalproto.RoleSender)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "flux: connecting (code %q)…\n", cfg.Code)
+	return connect.Connect(ctx, cfg)
+}
+
+func (tf *transferFlags) receiverConn(ctx context.Context) (*quic.Conn, error) {
+	if tf.direct {
+		sc, err := tf.loadCert()
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(os.Stderr, "flux: direct listen %s…\n", tf.listen)
+		return connect.ListenDirect(ctx, tf.listen, sc.cert, sc.fp)
+	}
+	cfg, err := tf.config(signalproto.RoleReceiver)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "flux: connecting (code %q)…\n", cfg.Code)
+	return connect.Connect(ctx, cfg)
+}
+
 func runSend(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	tf := bindTransferFlags(fs)
@@ -67,18 +135,13 @@ func runSend(ctx context.Context, args []string) error {
 	if len(paths) == 0 {
 		return fmt.Errorf("send: no paths given")
 	}
-	cfg, err := tf.config(signalproto.RoleSender)
-	if err != nil {
-		return err
-	}
 
 	root, rels, err := splitRoot(paths)
 	if err != nil {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "flux: connecting (code %q)…\n", cfg.Code)
-	conn, err := connect.Connect(ctx, cfg)
+	conn, err := tf.senderConn(ctx)
 	if err != nil {
 		return err
 	}
@@ -107,16 +170,11 @@ func runRecv(ctx context.Context, args []string) error {
 	if dest == "" {
 		return fmt.Errorf("recv: no destination directory given")
 	}
-	cfg, err := tf.config(signalproto.RoleReceiver)
-	if err != nil {
-		return err
-	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "flux: connecting (code %q)…\n", cfg.Code)
-	conn, err := connect.Connect(ctx, cfg)
+	conn, err := tf.receiverConn(ctx)
 	if err != nil {
 		return err
 	}
