@@ -4,3 +4,5 @@ flux
 .superpowers/
 bench/.env
 bench/results/
+bench/__pycache__/
+__pycache__/
