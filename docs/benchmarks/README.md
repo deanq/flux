@@ -1,0 +1,96 @@
+# Flux transfer benchmark (Runpod)
+
+A live, reproducible benchmark that transfers a large random file between two
+Runpod CPU pods and compares **Flux** against the common alternatives, plus an
+`iperf3` network ceiling. The harness provisions the pods, runs the matrix,
+verifies byte-identity, and **always tears the pods down**.
+
+> Results from the latest run are in [`report.md`](report.md). This page is the
+> methodology and the instructions to reproduce it.
+
+## What it compares
+
+| Tool | How it's invoked | Path |
+|------|------------------|------|
+| **flux** | `flux send --direct --peer IP:UDP` → `flux recv --direct --listen :7000` | direct QUIC, multi-stream, over the pod's public UDP port |
+| **scp** | `scp` over SSH | single TCP stream (SSH) |
+| **rsync** | `rsync -W -e ssh` (whole-file, no delta) | single TCP stream (SSH) |
+| **rclone** | `rclone copy` via the SFTP backend | SSH/SFTP |
+| **croc** | self-hosted `croc relay` on the receiver | TCP via croc's relay protocol |
+| **iperf3** | `iperf3 -c` for 10s | memory-to-memory TCP ceiling (not a file transfer) |
+
+All file-transfer tools move the **same** random payload between the **same two
+pods** over each pod's public IP, so they share the network path. `croc` is run
+as it is normally used (through a relay); the relay is self-hosted on the
+receiver so no third-party relay skews the numbers.
+
+## Topology
+
+Two **public-IP CPU pods** (`cpu3c-2-4`), one sender and one receiver. Each pod
+exposes (via Runpod's public-IP port mapping, `isIpPublic`):
+
+- `22/tcp` — SSH (scp, rsync, rclone/SFTP, and harness orchestration)
+- `7000/udp` — Flux QUIC
+- `9009/tcp` — self-hosted croc relay
+- `5201/tcp` — iperf3
+
+The harness prefers to place the two pods in **different datacenters**
+(transatlantic WAN) to exercise the high-latency case where multi-stream QUIC
+pulls ahead of single-stream TCP; it falls back to same-DC if capacity forces
+it. The actual DCs used are recorded in `report.md` and `bench/results/latest.json`.
+
+Why direct QUIC (not the signaling/ICE path): the benchmark measures *transport
+throughput*, so it uses Flux's `--direct` mode to avoid adding ICE/TURN latency
+and relay hops that would only add noise. NAT traversal is a separate capability
+(demonstrated by `scripts/e2e-nat.sh`); here both pods are directly reachable.
+
+## Method
+
+- Payload: `dd if=/dev/urandom` of each size, generated once on the sender.
+- Each (tool, size) runs **N repetitions**; the report uses the **median**
+  throughput. The destination is removed between repetitions.
+- Integrity: every transfer's received file is `sha256sum`-compared to the
+  source; a transfer that doesn't match is marked `ok=false` and excluded from
+  the median.
+- Throughput = payload bytes / wall-clock seconds, in MiB/s.
+
+## Run it yourself
+
+Prerequisites: Go toolchain, `uv`, and a `RUNPOD_API_KEY`.
+
+```sh
+cp bench/.env.example bench/.env     # put your RUNPOD_API_KEY in it
+make bench-smoke                     # cheap de-risk: tiny payload, flux+scp, same-DC
+make bench                           # full matrix (1 GiB + 5 GiB, all tools, 3 reps)
+make bench-down                      # safety net: kill any leftover flux-bench-* pods
+```
+
+`make bench` writes `bench/results/latest.json` and prints a median table. The
+driver refuses to run without `RUNPOD_API_KEY`, provisions only two pods, and
+tears them down in a `finally` block (and on exception). If a run is
+interrupted, `make bench-down` removes any `flux-bench-*` pods left on the
+account.
+
+### Knobs (environment)
+
+| Var | Default | Meaning |
+|-----|---------|---------|
+| `BENCH_DCS` | `EU-RO-1,US-KS-2,…` | datacenter candidates, in preference order |
+| `BENCH_INSTANCE` | `cpu3c-2-4` | Runpod CPU flavor |
+| `BENCH_IMAGE` | `runpod/base:0.6.2-cpu` | pod image |
+
+## Cost
+
+Two `cpu3c-2-4` pods for the length of a run (~15–30 min including setup) is a
+few cents to well under a dollar at CPU-pod rates. The harness tears down
+promptly; check the Runpod console if a run was killed uncleanly.
+
+## Caveats
+
+- CPU pods cap container disk at 20 GB, so payloads are ≤5 GiB (source +
+  destination must coexist).
+- `cpu3c-2-4` is a small shared-CPU flavor; absolute numbers reflect that class,
+  not a dedicated NIC. The **relative** standings between tools are the point.
+- Runpod's public UDP mapping is a static DNAT; Flux `--direct` dials it. Not all
+  hosts offer public IPs — the harness requests `support_public_ip=True` and
+  fails fast if ports aren't mapped.
