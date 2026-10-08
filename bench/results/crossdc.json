@@ -1,38 +1,41 @@
 {
   "meta": {
-    "recv_dc": "EU-RO-1",
-    "send_dc": "US-KS-2",
+    "recv_dc": "US-KS-2",
+    "send_dc": "EU-RO-1",
     "cross_dc": true,
     "instance": "cpu3c-2-4",
-    "timestamp": "2026-10-08T03:52:58Z",
-    "iperf_mibps": 230.86809875381505
+    "timestamp": "2026-10-08T19:33:53Z",
+    "iperf_mibps": 337.4597307513066
   },
   "results": [
     {
       "tool": "flux",
       "size": "512MiB-ram",
+      "size_bytes": 536870912,
       "rep": 0,
-      "error": "flux send rc=1 send:'\\nflux: sent   0.8% (0/1 files, 4.0MiB/512.0MiB, 1.6 MiB/s)   \\nflux: sent   1.6% (0/1 files, 8.0MiB/512.0MiB, 3.3 MiB/s)   \\nflux: sent   2.3% (0/1 files, 12.0MiB/512.0MiB, 4.9 M"
+      "seconds": 24.1917477902025,
+      "mibps": 21.164241808413557,
+      "ok": true
     },
     {
       "tool": "flux",
       "size": "512MiB-ram",
       "rep": 1,
-      "error": "flux send rc=1 send:'\\nflux: sent   0.8% (0/1 files, 4.0MiB/512.0MiB, 1.6 MiB/s)   \\nflux: sent   1.6% (0/1 files, 8.0MiB/512.0MiB, 3.3 MiB/s)   \\nflux: sent   2.3% (0/1 files, 12.0MiB/512.0MiB, 4.9 M"
+      "error": "flux send rc=1 send:'\\nflux: sent   0.8% (0/1 files, 4.0MiB/512.0MiB, 1.9 MiB/s)   \\nflux: sent   1.6% (0/1 files, 8.0MiB/512.0MiB, 3.9 MiB/s)   \\nflux: sent   2.3% (0/1 files, 12.0MiB/512.0MiB, 5.8 M"
     },
     {
       "tool": "flux",
       "size": "512MiB-ram",
       "rep": 2,
-      "error": "flux send rc=1 send:'\\nflux: sent   0.8% (0/1 files, 4.0MiB/512.0MiB, 1.6 MiB/s)   \\nflux: sent   1.6% (0/1 files, 8.0MiB/512.0MiB, 3.3 MiB/s)   \\nflux: sent   2.3% (0/1 files, 12.0MiB/512.0MiB, 4.9 M"
+      "error": "flux send rc=1 send:'\\nflux: sent   0.8% (0/1 files, 4.0MiB/512.0MiB, 1.9 MiB/s)   \\nflux: sent   1.6% (0/1 files, 8.0MiB/512.0MiB, 3.7 MiB/s)   \\nflux: sent   2.3% (0/1 files, 12.0MiB/512.0MiB, 5.6 M"
     },
     {
       "tool": "scp",
       "size": "512MiB-ram",
       "size_bytes": 536870912,
       "rep": 0,
-      "seconds": 41.322245417162776,
-      "mibps": 12.390420579307289,
+      "seconds": 43.88779504224658,
+      "mibps": 11.666113540385126,
       "ok": true
     },
     {
@@ -40,8 +43,8 @@
       "size": "512MiB-ram",
       "size_bytes": 536870912,
       "rep": 1,
-      "seconds": 40.12820458319038,
-      "mibps": 12.759105604601999,
+      "seconds": 42.47230941709131,
+      "mibps": 12.054913119322062,
       "ok": true
     },
     {
@@ -49,8 +52,8 @@
       "size": "512MiB-ram",
       "size_bytes": 536870912,
       "rep": 2,
-      "seconds": 38.29547195788473,
-      "mibps": 13.369726858649756,
+      "seconds": 43.21727320831269,
+      "mibps": 11.847114868448447,
       "ok": true
     },
     {
@@ -58,8 +61,8 @@
       "size": "512MiB-ram",
       "size_bytes": 536870912,
       "rep": 0,
-      "seconds": 41.36133029218763,
-      "mibps": 12.378712105802531,
+      "seconds": 41.79167391639203,
+      "mibps": 12.251244135956403,
       "ok": true
     },
     {
@@ -67,8 +70,8 @@
       "size": "512MiB-ram",
       "size_bytes": 536870912,
       "rep": 1,
-      "seconds": 39.86714695766568,
-      "mibps": 12.842654643526036,
+      "seconds": 43.14404750056565,
+      "mibps": 11.867222239482453,
       "ok": true
     },
     {
@@ -76,8 +79,8 @@
       "size": "512MiB-ram",
       "size_bytes": 536870912,
       "rep": 2,
-      "seconds": 41.01020454149693,
-      "mibps": 12.484697545995493,
+      "seconds": 41.23459066543728,
+      "mibps": 12.416759612195131,
       "ok": true
     },
     {
@@ -85,8 +88,8 @@
       "size": "512MiB-ram",
       "size_bytes": 536870912,
       "rep": 0,
-      "seconds": 39.85248129069805,
-      "mibps": 12.847380725563648,
+      "seconds": 41.52256945800036,
+      "mibps": 12.330643471326661,
       "ok": true
     },
     {
@@ -94,8 +97,8 @@
       "size": "512MiB-ram",
       "size_bytes": 536870912,
       "rep": 1,
-      "seconds": 69.13920474983752,
-      "mibps": 7.4053498568943725,
+      "seconds": 41.00707683246583,
+      "mibps": 12.48564978410368,
       "ok": true
     },
     {
@@ -103,53 +106,65 @@
       "size": "512MiB-ram",
       "size_bytes": 536870912,
       "rep": 2,
-      "seconds": 39.57233841717243,
-      "mibps": 12.938330674383836,
+      "seconds": 42.688671291805804,
+      "mibps": 11.993814389305662,
       "ok": true
     },
     {
       "tool": "croc",
       "size": "512MiB-ram",
+      "size_bytes": 536870912,
       "rep": 0,
-      "error": "croc send rc=1: \"  https://getcroc.com/?code=fluxbench-code-123\\n\\n                                 \\nSending 0 files (0 B)\\n                                 \\nSending 'stdin' (0 B)\\nrelay connection "
+      "seconds": 2.320661375299096,
+      "mibps": 220.62675987530125,
+      "ok": false
     },
     {
       "tool": "croc",
       "size": "512MiB-ram",
+      "size_bytes": 536870912,
       "rep": 1,
-      "error": "croc send rc=1: \"  https://getcroc.com/?code=fluxbench-code-123\\n\\n                                 \\nSending 0 files (0 B)\\n                                 \\nSending 'stdin' (0 B)\\nrelay connection "
+      "seconds": 2.3555658338591456,
+      "mibps": 217.3575421414504,
+      "ok": false
     },
     {
       "tool": "croc",
       "size": "512MiB-ram",
+      "size_bytes": 536870912,
       "rep": 2,
-      "error": "croc send rc=1: \"  https://getcroc.com/?code=fluxbench-code-123\\n\\n                                 \\nSending 0 files (0 B)\\n                                 \\nSending 'stdin' (0 B)\\nrelay connection "
+      "seconds": 2.3428939171135426,
+      "mibps": 218.53315519756296,
+      "ok": false
     },
     {
       "tool": "flux",
       "size": "1024MiB-ram",
       "rep": 0,
-      "error": "flux send rc=1 send:'\\nflux: sent   0.4% (0/1 files, 4.0MiB/1.0GiB, 0.1 MiB/s)   \\nflux: sent   0.8% (0/1 files, 8.0MiB/1.0GiB, 0.3 MiB/s)   \\nflux: sent   1.2% (0/1 files, 12.0MiB/1.0GiB, 0.4 MiB/s) "
+      "error": "flux send rc=1 send:'\\nflux: sent   0.4% (0/1 files, 4.0MiB/1.0GiB, 1.4 MiB/s)   \\nflux: sent   0.8% (0/1 files, 8.0MiB/1.0GiB, 2.8 MiB/s)   \\nflux: sent   1.2% (0/1 files, 12.0MiB/1.0GiB, 4.2 MiB/s) "
     },
     {
       "tool": "flux",
       "size": "1024MiB-ram",
       "rep": 1,
-      "error": "flux send rc=1 send:'\\nflux: sent   0.4% (0/1 files, 4.0MiB/1.0GiB, 1.3 MiB/s)   \\nflux: sent   0.8% (0/1 files, 8.0MiB/1.0GiB, 2.5 MiB/s)   \\nflux: sent   1.2% (0/1 files, 12.0MiB/1.0GiB, 3.8 MiB/s) "
+      "error": "flux send rc=1 send:'\\nflux: sent   0.4% (0/1 files, 4.0MiB/1.0GiB, 1.5 MiB/s)   \\nflux: sent   0.8% (0/1 files, 8.0MiB/1.0GiB, 2.9 MiB/s)   \\nflux: sent   1.2% (0/1 files, 12.0MiB/1.0GiB, 4.4 MiB/s) "
     },
     {
       "tool": "flux",
       "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
       "rep": 2,
-      "error": "flux send rc=1 send:'\\nflux: sent   0.4% (0/1 files, 4.0MiB/1.0GiB, 1.2 MiB/s)   \\nflux: sent   0.8% (0/1 files, 8.0MiB/1.0GiB, 2.5 MiB/s)   \\nflux: sent   1.2% (0/1 files, 12.0MiB/1.0GiB, 3.7 MiB/s) "
+      "seconds": 36.89055499993265,
+      "mibps": 27.75778244599111,
+      "ok": true
     },
     {
       "tool": "scp",
       "size": "1024MiB-ram",
       "size_bytes": 1073741824,
       "rep": 0,
-      "seconds": 73.62678950000554,
-      "mibps": 13.907981143194121,
+      "seconds": 80.17072049994022,
+      "mibps": 12.772742886859344,
       "ok": true
     },
     {
@@ -157,8 +172,8 @@
       "size": "1024MiB-ram",
       "size_bytes": 1073741824,
       "rep": 1,
-      "seconds": 76.24793287552893,
-      "mibps": 13.429872278263996,
+      "seconds": 78.83988362457603,
+      "mibps": 12.988349968603934,
       "ok": true
     },
     {
@@ -166,8 +181,8 @@
       "size": "1024MiB-ram",
       "size_bytes": 1073741824,
       "rep": 2,
-      "seconds": 75.69584495853633,
-      "mibps": 13.527823099945753,
+      "seconds": 75.59037304203957,
+      "mibps": 13.546698591241276,
       "ok": true
     },
     {
@@ -175,8 +190,8 @@
       "size": "1024MiB-ram",
       "size_bytes": 1073741824,
       "rep": 0,
-      "seconds": 73.79223479051143,
-      "mibps": 13.876798865179117,
+      "seconds": 77.7668455420062,
+      "mibps": 13.167565083334654,
       "ok": true
     },
     {
@@ -184,8 +199,8 @@
       "size": "1024MiB-ram",
       "size_bytes": 1073741824,
       "rep": 1,
-      "seconds": 76.36756275035441,
-      "mibps": 13.40883436790377,
+      "seconds": 81.57464066706598,
+      "mibps": 12.552920756087598,
       "ok": true
     },
     {
@@ -193,8 +208,8 @@
       "size": "1024MiB-ram",
       "size_bytes": 1073741824,
       "rep": 2,
-      "seconds": 76.84555983357131,
-      "mibps": 13.325428329466705,
+      "seconds": 77.31643154192716,
+      "mibps": 13.244273947701599,
       "ok": true
     },
     {
@@ -202,8 +217,8 @@
       "size": "1024MiB-ram",
       "size_bytes": 1073741824,
       "rep": 0,
-      "seconds": 76.87902620714158,
-      "mibps": 13.319627608718031,
+      "seconds": 78.1100874999538,
+      "mibps": 13.109702379998046,
       "ok": true
     },
     {
@@ -211,8 +226,8 @@
       "size": "1024MiB-ram",
       "size_bytes": 1073741824,
       "rep": 1,
-      "seconds": 81.7429981669411,
-      "mibps": 12.52706681872272,
+      "seconds": 78.70851125009358,
+      "mibps": 13.010028823265063,
       "ok": true
     },
     {
@@ -220,27 +235,36 @@
       "size": "1024MiB-ram",
       "size_bytes": 1073741824,
       "rep": 2,
-      "seconds": 91.67217820882797,
-      "mibps": 11.17023747016616,
+      "seconds": 79.23244641628116,
+      "mibps": 12.923998264801556,
       "ok": true
     },
     {
       "tool": "croc",
       "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
       "rep": 0,
-      "error": "croc send rc=1: \"  https://getcroc.com/?code=fluxbench-code-123\\n\\n                                 \\nSending 0 files (0 B)\\n                                 \\nSending 'stdin' (0 B)\\nrelay connection "
+      "seconds": 2.4003491243347526,
+      "mibps": 426.60460914567904,
+      "ok": false
     },
     {
       "tool": "croc",
       "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
       "rep": 1,
-      "error": "croc send rc=1: \"  https://getcroc.com/?code=fluxbench-code-123\\n\\n                                 \\nSending 0 files (0 B)\\n                                 \\nSending 'stdin' (0 B)\\nrelay connection "
+      "seconds": 2.3564460007473826,
+      "mibps": 434.55271187000375,
+      "ok": false
     },
     {
       "tool": "croc",
       "size": "1024MiB-ram",
+      "size_bytes": 1073741824,
       "rep": 2,
-      "error": "croc send rc=1: \"  https://getcroc.com/?code=fluxbench-code-123\\n\\n                                 \\nSending 0 files (0 B)\\n                                 \\nSending 'stdin' (0 B)\\nrelay connection "
+      "seconds": 2.3085027085617185,
+      "mibps": 443.57756055568564,
+      "ok": false
     }
   ]
 }
