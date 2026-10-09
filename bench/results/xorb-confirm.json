@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "server_dc": "EU-RO-1",
+    "client_dc": "US-KS-2",
+    "cross_dc": true,
+    "instance": "cpu3c-2-4",
+    "http_conns": 8,
+    "disable_gso": true,
+    "timestamp": "2026-10-09T05:40:05Z",
+    "iperf_mibps": 152.88031987932487
+  },
+  "results": [
+    {
+      "mode": "http-ntcp",
+      "model": "big",
+      "rep": 0,
+      "nranges": 57,
+      "range_mib": 52,
+      "total_bytes": 3107979264,
+      "seconds": 8.248629041947424,
+      "mibps": 359.33243996389336,
+      "ranges_ok": 57,
+      "ranges_bad": 0,
+      "retries": 0,
+      "ok": true
+    },
+    {
+      "mode": "http-ntcp",
+      "model": "big",
+      "rep": 1,
+      "nranges": 57,
+      "range_mib": 52,
+      "total_bytes": 3107979264,
+      "seconds": 18.641762875020504,
+      "mibps": 158.99783834133444,
+      "ranges_ok": 57,
+      "ranges_bad": 0,
+      "retries": 0,
+      "ok": true
+    }
+  ]
+}

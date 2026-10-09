@@ -1,0 +1,353 @@
+"""Xorb-workload benchmark: Flux vs the transport xet-dc-cache actually uses.
+
+Models a Hugging Face model as a set of (xorb_hash, byte-range) blobs — the real
+peer-cache transfer unit, ~16-64 MiB each, ≤64 MiB cap (a 2.78 GiB model = 57
+ranges). Transfers a whole model's ranges cross-DC and compares:
+
+  * http-ntcp   — plaintext HTTP/1.1, N ranges over N parallel TCP connections
+                  (a faithful stand-in for shim-go/peer_transport.go, the
+                  incumbent to beat), with retry.
+  * flux-batch  — one Flux QUIC connection, all ranges multiplexed as streams.
+  * flux-range  — a fresh Flux connection per range, with retry (tests whether
+                  short-lived connections dodge the single-connection loss
+                  collapse seen on long transfers).
+  * scp         — one familiar reference (small model only).
+
+Payloads are DISK-backed on purpose: the cross-DC WAN (~13-70 MiB/s) is far
+below the pods' ~85 MiB/s container disk, so disk is not the bottleneck, and
+writing range files to disk matches what the real cache does (one file per
+(hash, range)).
+
+    uv run --with 'runpod>=1.12.0' python bench/run_xorb.py
+    uv run --with 'runpod>=1.12.0' python bench/run_xorb.py --smoke
+
+Env knobs: BENCH_CROSS=0/1, BENCH_DCS, BENCH_DISABLE_GSO=1, BENCH_HTTP_CONNS=32.
+Always tears pods down (finally); `make bench-down` is the safety net.
+"""
+from __future__ import annotations
+
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from harness import Fleet, Pod
+
+REPO = Path(__file__).resolve().parent.parent
+RESULTS = REPO / "bench" / "results"
+CERT = "/root/flux-cert.pem"
+KEY = "/root/flux-key.pem"
+SSHKEY = "/root/.ssh/bench_id"
+HTTP_CONNS = int(os.environ.get("BENCH_HTTP_CONNS", "32"))
+FLUX_ENV = "QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true"
+if os.environ.get("BENCH_DISABLE_GSO") == "1":
+    FLUX_ENV += " QUIC_GO_DISABLE_GSO=true"
+
+
+def sh(fleet: Fleet, pod: Pod, cmd: str, **kw):
+    return fleet.ssh(pod, cmd, **kw)
+
+
+def build(goos: str | None, pkg: str, name: str) -> Path:
+    out = RESULTS / name
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ}
+    if goos:
+        env |= {"GOOS": goos, "GOARCH": "amd64", "CGO_ENABLED": "0"}
+    subprocess.run(["go", "build", "-o", str(out), pkg], cwd=REPO, env=env, check=True)
+    return out
+
+
+def setup_pod(fleet: Fleet, pod: Pod, flux_bin: Path, http_bin: Path,
+              cert: Path, key: Path, is_client: bool) -> None:
+    print(f"setup {pod.name} ({pod.dc}) ...", flush=True)
+    sh(fleet, pod,
+       "export DEBIAN_FRONTEND=noninteractive; "
+       "apt-get update -qq && apt-get install -y -qq iperf3 >/dev/null 2>&1 || true",
+       timeout=600, check=False)
+    sh(fleet, pod, "mkdir -p /root/model /root/dst /root/.ssh")
+    fleet.scp_to(pod, str(flux_bin), "/usr/local/bin/flux")
+    fleet.scp_to(pod, str(http_bin), "/usr/local/bin/httpntcp")
+    sh(fleet, pod, "chmod +x /usr/local/bin/flux /usr/local/bin/httpntcp")
+    fleet.scp_to(pod, str(cert), CERT)
+    fleet.scp_to(pod, str(key), KEY)
+    if is_client:  # the puller reaches the server over ssh for scp baseline
+        fleet.scp_to(pod, str(fleet.key_path), SSHKEY)
+        sh(fleet, pod, f"chmod 600 {SSHKEY}")
+
+
+def gen_model(fleet: Fleet, server: Pod, label: str, nranges: int, mib: int) -> dict[str, str]:
+    """Create nranges distinct range files on the server; return name->sha256."""
+    d = f"/root/model/{label}"
+    sh(fleet, server, f"rm -rf {d} && mkdir -p {d}")
+    # One dd of random data, then split into fixed-size range files — fast and
+    # keeps every range distinct (no accidental dedup/caching wins).
+    total = nranges * mib
+    sh(fleet, server,
+       f"dd if=/dev/urandom bs=1M count={total} status=none | "
+       f"split -b {mib}M -d -a 3 - {d}/r", timeout=1800)
+    out = sh(fleet, server, f"cd {d} && sha256sum r* | sort", timeout=300).stdout.strip()
+    shas: dict[str, str] = {}
+    for line in out.splitlines():
+        h, name = line.split()
+        shas[name] = h
+    return shas
+
+
+def verify(fleet: Fleet, client: Pod, dstdir: str, shas: dict[str, str]) -> tuple[int, int]:
+    """Return (ok_count, bad_count) comparing receiver files to the sha map."""
+    out = sh(fleet, client, f"cd {dstdir} 2>/dev/null && sha256sum r* 2>/dev/null | sort",
+             check=False).stdout.strip()
+    got = {}
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        h, name = line.split()
+        got[name] = h
+    ok = sum(1 for n, h in shas.items() if got.get(n) == h)
+    return ok, len(shas) - ok
+
+
+# -- modes: each returns (seconds, ranges_ok, ranges_failed, retries, dstdir) --
+
+def run_http_ntcp(fleet: Fleet, server: Pod, client: Pod, label: str,
+                  names: list[str]) -> tuple[float, str]:
+    srcdir = f"/root/model/{label}"
+    dstdir = f"/root/dst/http-{label}"
+    sh(fleet, client, f"rm -rf {dstdir} && mkdir -p {dstdir}")
+    srv = fleet.ssh_bg(server, f"httpntcp serve {srcdir} --listen :9009")
+    try:
+        time.sleep(2)
+        base = f"{server.public_ip}:{server.croc_port}"
+        conns = min(HTTP_CONNS, len(names))
+        t0 = time.monotonic()
+        res = sh(fleet, client,
+                 f"httpntcp fetch --from {base} --out {dstdir} --conns {conns} "
+                 f"--retries 3 {' '.join(names)}", timeout=3600, check=False)
+        dt = time.monotonic() - t0
+        if res.returncode != 0:
+            raise RuntimeError(f"httpntcp rc={res.returncode}: {res.stdout.strip()[:160]}")
+        return dt, dstdir
+    finally:
+        _kill(srv)
+
+
+def run_flux_batch(fleet: Fleet, server: Pod, client: Pod, label: str,
+                   names: list[str]) -> tuple[float, str]:
+    srcdir = f"/root/model/{label}"
+    dstdir = f"/root/dst/fluxb-{label}"
+    sh(fleet, client, f"rm -rf {dstdir} && mkdir -p {dstdir}")
+    recv = fleet.ssh_bg(client, f"{FLUX_ENV} flux recv {dstdir} --direct --listen :7000 "
+                                f"--cert {CERT} --key {KEY} >/root/flux_recv.log 2>&1")
+    try:
+        time.sleep(3)
+        peer = f"{client.public_ip}:{client.udp_port}"
+        t0 = time.monotonic()
+        res = sh(fleet, server, f"{FLUX_ENV} flux send {srcdir}/r* --direct --peer {peer} "
+                                f"--cert {CERT} --key {KEY} >/root/flux_send.log 2>&1",
+                 timeout=3600, check=False)
+        dt = time.monotonic() - t0
+        if res.returncode != 0:
+            slog = sh(fleet, server, "tail -2 /root/flux_send.log", check=False).stdout
+            raise RuntimeError(f"flux batch rc={res.returncode}: {slog!r}")
+        # Common root of the globbed files is /root/model/<label>, so rels are
+        # bare basenames — recv writes them directly into dstdir.
+        return dt, dstdir
+    finally:
+        _kill(recv)
+
+
+def run_flux_range(fleet: Fleet, server: Pod, client: Pod, label: str,
+                   names: list[str]) -> tuple[float, str, int, int, int]:
+    """Fresh Flux connection per range, retry <=3. Returns
+    (seconds, dstdir, ok, failed, retries)."""
+    srcdir = f"/root/model/{label}"
+    dstdir = f"/root/dst/fluxr-{label}"
+    sh(fleet, client, f"rm -rf {dstdir} && mkdir -p {dstdir}")
+    peer = f"{client.public_ip}:{client.udp_port}"
+    ok = failed = retries = 0
+    t0 = time.monotonic()
+    for name in names:
+        moved = False
+        for attempt in range(3):
+            if attempt:
+                retries += 1
+            recv = fleet.ssh_bg(client, f"{FLUX_ENV} flux recv {dstdir} --direct --listen :7000 "
+                                        f"--cert {CERT} --key {KEY} >/root/flux_recv.log 2>&1")
+            try:
+                time.sleep(1.5)
+                res = sh(fleet, server,
+                         f"{FLUX_ENV} flux send {srcdir}/{name} --direct --peer {peer} "
+                         f"--cert {CERT} --key {KEY} >/root/flux_send.log 2>&1",
+                         timeout=600, check=False)
+            finally:
+                _kill(recv)
+            if res.returncode == 0:
+                moved = True
+                break
+        if moved:
+            ok += 1
+        else:
+            failed += 1
+    dt = time.monotonic() - t0
+    # recv writes into dstdir/<basename> since each send is a single file.
+    return dt, dstdir, ok, failed, retries
+
+
+def run_scp(fleet: Fleet, server: Pod, client: Pod, label: str,
+            names: list[str]) -> tuple[float, str]:
+    srcdir = f"/root/model/{label}"
+    dstdir = f"/root/dst/scp-{label}"
+    sh(fleet, client, f"rm -rf {dstdir} && mkdir -p {dstdir}")
+    # client pulls the directory from the server over scp.
+    opts = (f"-i {SSHKEY} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+            f"-o LogLevel=ERROR -P {server.ssh_port}")
+    t0 = time.monotonic()
+    sh(fleet, client, f"scp {opts} 'root@{server.public_ip}:{srcdir}/r*' {dstdir}/", timeout=3600)
+    return time.monotonic() - t0, dstdir
+
+
+def run_iperf(fleet: Fleet, s: Pod, r: Pod) -> float:
+    srv = fleet.ssh_bg(r, "iperf3 -s -p 5201 -1")
+    try:
+        time.sleep(1.5)
+        out = sh(fleet, s, f"iperf3 -c {r.public_ip} -p {r.iperf_port} -t 10 -J", timeout=120).stdout
+        return json.loads(out)["end"]["sum_received"]["bits_per_second"] / 8 / (1024 * 1024)
+    finally:
+        _kill(srv)
+
+
+def _kill(proc) -> None:
+    if proc is None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def main() -> int:
+    smoke = "--smoke" in sys.argv
+    if smoke:
+        models = [("small", 4, 32)]  # 4 x 32 MiB
+        modes = ["http-ntcp", "flux-batch"]
+        reps = {"small": 1}
+    else:
+        models = [("small", 8, 52), ("big", 57, 52)]  # ~416 MiB ; 2.78 GiB
+        modes = ["http-ntcp", "flux-batch", "flux-range", "scp"]
+        reps = {"small": 3, "big": 1}
+    want_cross = os.environ.get("BENCH_CROSS", "0" if smoke else "1") == "1"
+
+    # Targeted overrides for cheap confirming runs.
+    if os.environ.get("BENCH_MODELS"):
+        keep = set(os.environ["BENCH_MODELS"].split(","))
+        models = [m for m in models if m[0] in keep]
+    if os.environ.get("BENCH_MODES"):
+        modes = os.environ["BENCH_MODES"].split(",")
+    if os.environ.get("BENCH_REPS"):
+        reps = {k: int(os.environ["BENCH_REPS"]) for k in reps}
+
+    flux_linux = build("linux", "./cmd/flux", "flux-linux-amd64")
+    http_linux = build("linux", "./cmd/httpntcp", "httpntcp-linux-amd64")
+    native = build(None, "./cmd/flux", "flux-native")
+    cert, key = RESULTS / "bench-cert.pem", RESULTS / "bench-key.pem"
+    subprocess.run([str(native), "keygen", str(cert), str(key)], check=True, stderr=subprocess.DEVNULL)
+
+    fleet = Fleet()
+    results: list[dict] = []
+    meta: dict = {}
+    try:
+        print("provisioning pods ...", flush=True)
+        # "server" holds the model and serves; "client" pulls it (the peer fetch).
+        server, client = fleet.create_pair("flux-bench", want_cross_dc=want_cross)
+        for p in (server, client):
+            fleet.wait_ready(p)
+            print(f"  {p.name} ready: {p.public_ip} ssh:{p.ssh_port} udp:{p.udp_port} "
+                  f"http:{p.croc_port} ({p.dc})", flush=True)
+        meta = {"server_dc": server.dc, "client_dc": client.dc,
+                "cross_dc": server.dc != client.dc,
+                "instance": os.environ.get("BENCH_INSTANCE", "cpu3c-2-4"),
+                "http_conns": HTTP_CONNS, "disable_gso": FLUX_ENV.count("GSO") > 0,
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        setup_pod(fleet, server, flux_linux, http_linux, cert, key, is_client=False)
+        setup_pod(fleet, client, flux_linux, http_linux, cert, key, is_client=True)
+
+        try:
+            png = sh(fleet, client, f"ping -c 5 -q {server.public_ip}", check=False).stdout
+            for line in png.splitlines():
+                if "rtt" in line or "round-trip" in line:
+                    meta["rtt"] = line.strip()
+        except Exception:
+            pass
+        try:
+            meta["iperf_mibps"] = run_iperf(fleet, client, server)
+            print(f"iperf3 ceiling: {meta['iperf_mibps']:.1f} MiB/s", flush=True)
+        except Exception as e:
+            print(f"iperf3 failed: {str(e)[:120]}", flush=True)
+
+        for label, nranges, mib in models:
+            names = [f"r{i:03d}" for i in range(nranges)]
+            shas = gen_model(fleet, server, label, nranges, mib)
+            total_bytes = nranges * mib * 1024 * 1024
+            print(f"\n== model {label}: {nranges} ranges x {mib} MiB "
+                  f"= {total_bytes/1024/1024/1024:.2f} GiB ==", flush=True)
+            for mode in modes:
+                for rep in range(reps[label]):
+                    rec = {"mode": mode, "model": label, "rep": rep,
+                           "nranges": nranges, "range_mib": mib, "total_bytes": total_bytes}
+                    try:
+                        ok = failed = retries = 0
+                        if mode == "http-ntcp":
+                            dt, dstdir = run_http_ntcp(fleet, server, client, label, names)
+                        elif mode == "flux-batch":
+                            dt, dstdir = run_flux_batch(fleet, server, client, label, names)
+                        elif mode == "flux-range":
+                            dt, dstdir, ok, failed, retries = run_flux_range(
+                                fleet, server, client, label, names)
+                        elif mode == "scp":
+                            dt, dstdir = run_scp(fleet, server, client, label, names)
+                        else:
+                            continue
+                        vok, vbad = verify(fleet, client, dstdir, shas)
+                        if mode != "flux-range":
+                            ok, failed = vok, vbad
+                        rec |= {"seconds": dt, "mibps": (total_bytes/1024/1024)/dt if dt > 0 else 0,
+                                "ranges_ok": vok, "ranges_bad": vbad, "retries": retries,
+                                "ok": vok == nranges}
+                        print(f"  {mode:11} {label} rep{rep}: {dt:8.2f}s  "
+                              f"{rec['mibps']:7.1f} MiB/s  ranges={vok}/{nranges} "
+                              f"retries={retries} ok={rec['ok']}", flush=True)
+                    except Exception as e:
+                        rec |= {"error": str(e)[:200], "ok": False}
+                        print(f"  {mode:11} {label} rep{rep}: ERROR {str(e)[:140]}", flush=True)
+                    results.append(rec)
+    finally:
+        fleet.terminate_all()
+
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    out = {"meta": meta, "results": results}
+    (RESULTS / "xorb.json").write_text(json.dumps(out, indent=2))
+    print(f"\nwrote {RESULTS / 'xorb.json'}", flush=True)
+    summarize(out)
+    return 0
+
+
+def summarize(out: dict) -> None:
+    rows: dict[tuple[str, str], list[float]] = {}
+    for r in out["results"]:
+        if r.get("ok") and "mibps" in r:
+            rows.setdefault((r["model"], r["mode"]), []).append(r["mibps"])
+    print("\n== effective model throughput (MiB/s, verified complete) ==")
+    for (model, mode), vals in sorted(rows.items()):
+        print(f"  {model:6} {mode:11} {statistics.median(vals):8.1f}  (n={len(vals)})")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

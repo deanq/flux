@@ -7,6 +7,14 @@ verifies byte-identity, and **always tears the pods down**.
 
 > Results from the latest run are in [`report.md`](report.md). This page is the
 > methodology and the instructions to reproduce it.
+>
+> **Xorb / peer-cache study:** for the specific question "could Flux be the
+> transport for xet-dc-cache peer sharing?", see [`xorb-report.md`](xorb-report.md).
+> It models the real transfer unit (≤64 MiB `(hash, byte-range)` blobs) and pits
+> Flux against the cache's actual N-parallel-TCP HTTP transport (`cmd/httpntcp`,
+> `make bench-xorb`). Short version: the incumbent wins 13–18×, and the gap is
+> architectural (N independent congestion windows vs one). Read that report
+> before considering Flux for that workload.
 
 ## What it compares
 
