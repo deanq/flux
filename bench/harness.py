@@ -37,6 +37,9 @@ class Pod:
     udp_port: int = 0       # external port -> container 7000 (Flux QUIC)
     croc_port: int = 0      # external port -> container 9009
     iperf_port: int = 0     # external port -> container 5201
+    # Generic map of container port -> external public port, for callers that
+    # expose ports beyond the four named above (e.g. signaling, TURN).
+    pub: dict = dataclasses.field(default_factory=dict)
 
 
 class Fleet:
@@ -53,13 +56,14 @@ class Fleet:
         self.public_key = self.pub_path.read_text().strip()
 
     # -- provisioning -------------------------------------------------------
-    def create(self, name: str, dc: str, disk_gb: int = 20) -> Pod:
+    def create(self, name: str, dc: str, disk_gb: int = 20,
+               ports: str | None = None) -> Pod:
         pod = runpod.create_pod(
             name=name,
             image_name=IMAGE,
             instance_id=INSTANCE,
             container_disk_in_gb=disk_gb,
-            ports=PORTS,
+            ports=ports or PORTS,
             support_public_ip=True,
             cloud_type="SECURE",
             data_center_id=dc,
@@ -115,6 +119,7 @@ class Fleet:
                 pod.udp_port = pub.get(7000, ("", 0))[1]
                 pod.croc_port = pub.get(9009, ("", 0))[1]
                 pod.iperf_port = pub.get(5201, ("", 0))[1]
+                pod.pub = pub
                 if self._ssh_ok(pod):
                     return
             time.sleep(5)

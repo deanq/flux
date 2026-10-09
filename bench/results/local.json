@@ -1,0 +1,209 @@
+{
+  "meta": {
+    "pod_dc": "US-KS-2",
+    "instance": "cpu3c-2-4",
+    "timestamp": "2026-10-09T09:01:57Z",
+    "iperf_up_mibps": 8.31809176439219,
+    "iperf_down_mibps": 57.90600566771559,
+    "up_mib": 166,
+    "down_mib": 512
+  },
+  "results": [
+    {
+      "dir": "up",
+      "tool": "flux",
+      "rep": 0,
+      "bytes": 174063616,
+      "seconds": 33.885793125256896,
+      "mibps": 4.898808163834044,
+      "ok": true
+    },
+    {
+      "dir": "up",
+      "tool": "flux",
+      "rep": 1,
+      "bytes": 174063616,
+      "seconds": 24.95890675019473,
+      "mibps": 6.650932336958424,
+      "ok": true
+    },
+    {
+      "dir": "up",
+      "tool": "scp",
+      "rep": 0,
+      "bytes": 174063616,
+      "seconds": 22.642602999694645,
+      "mibps": 7.331312570477813,
+      "ok": true
+    },
+    {
+      "dir": "up",
+      "tool": "scp",
+      "rep": 1,
+      "bytes": 174063616,
+      "seconds": 20.133181707933545,
+      "mibps": 8.24509520691343,
+      "ok": true
+    },
+    {
+      "dir": "up",
+      "tool": "rsync",
+      "rep": 0,
+      "bytes": 174063616,
+      "seconds": 27.77832091692835,
+      "mibps": 5.975883153500403,
+      "ok": true
+    },
+    {
+      "dir": "up",
+      "tool": "rsync",
+      "rep": 1,
+      "bytes": 174063616,
+      "seconds": 22.777697416953743,
+      "mibps": 7.287830589778754,
+      "ok": true
+    },
+    {
+      "dir": "up",
+      "tool": "rclone",
+      "rep": 0,
+      "bytes": 174063616,
+      "seconds": 36.682944832369685,
+      "mibps": 4.5252637365558135,
+      "ok": true
+    },
+    {
+      "dir": "up",
+      "tool": "rclone",
+      "rep": 1,
+      "bytes": 174063616,
+      "seconds": 27.453714999370277,
+      "mibps": 6.046540513872444,
+      "ok": true
+    },
+    {
+      "dir": "up",
+      "tool": "runpodctl",
+      "rep": 0,
+      "bytes": 174063616,
+      "seconds": 39.89278075005859,
+      "mibps": 4.161153894987784,
+      "ok": true
+    },
+    {
+      "dir": "up",
+      "tool": "runpodctl",
+      "rep": 1,
+      "bytes": 174063616,
+      "seconds": 41.26019616704434,
+      "mibps": 4.023247958587962,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "flux",
+      "rep": 0,
+      "bytes": 536870912,
+      "error": "Command 'QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true RUNPOD_API_KEY=x QUIC_GO_DISABLE_GSO=true /Users/deanq/Desktop/flux/bench/results/flux-native recv /tmp/flux-local-bench/dl --code localdl --signal",
+      "ok": false
+    },
+    {
+      "dir": "down",
+      "tool": "flux",
+      "rep": 1,
+      "bytes": 536870912,
+      "error": "Command 'QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true RUNPOD_API_KEY=x QUIC_GO_DISABLE_GSO=true /Users/deanq/Desktop/flux/bench/results/flux-native recv /tmp/flux-local-bench/dl --code localdl --signal",
+      "ok": false
+    },
+    {
+      "dir": "down",
+      "tool": "http-ntcp",
+      "rep": 0,
+      "bytes": 536870912,
+      "seconds": 8.783015750348568,
+      "mibps": 58.29432788842266,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "http-ntcp",
+      "rep": 1,
+      "bytes": 536870912,
+      "seconds": 9.089584375731647,
+      "mibps": 56.328208071536565,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "scp",
+      "rep": 0,
+      "bytes": 536870912,
+      "seconds": 18.745614415965974,
+      "mibps": 27.31305513058673,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "scp",
+      "rep": 1,
+      "bytes": 536870912,
+      "seconds": 20.411250917240977,
+      "mibps": 25.08420488660613,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "rsync",
+      "rep": 0,
+      "bytes": 536870912,
+      "seconds": 29.64889758359641,
+      "mibps": 17.26877023189118,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "rsync",
+      "rep": 1,
+      "bytes": 536870912,
+      "seconds": 18.371958791278303,
+      "mibps": 27.86855804635601,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "rclone",
+      "rep": 0,
+      "bytes": 536870912,
+      "seconds": 11.190122791565955,
+      "mibps": 45.75463643579467,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "rclone",
+      "rep": 1,
+      "bytes": 536870912,
+      "seconds": 13.905004207976162,
+      "mibps": 36.82127616375028,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "runpodctl",
+      "rep": 0,
+      "bytes": 536870912,
+      "seconds": 8.981092415750027,
+      "mibps": 57.008655105487186,
+      "ok": true
+    },
+    {
+      "dir": "down",
+      "tool": "runpodctl",
+      "rep": 1,
+      "bytes": 536870912,
+      "seconds": 8.719591749832034,
+      "mibps": 58.718345386968686,
+      "ok": true
+    }
+  ]
+}

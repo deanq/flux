@@ -1,6 +1,6 @@
 RUN := uv run --with 'runpod>=1.12.0' python
 
-.PHONY: test bench bench-smoke bench-xorb bench-xorb-smoke bench-down
+.PHONY: test bench bench-smoke bench-xorb bench-xorb-smoke bench-local bench-local-smoke bench-down
 
 test:
 	go test -race ./...
@@ -19,6 +19,13 @@ bench-xorb:
 
 bench-xorb-smoke:
 	set -a; . bench/.env; set +a; $(RUN) bench/run_xorb.py --smoke
+
+# Local-machine <-> pod transfer (upload + download), flux vs scp/rsync/rclone/runpodctl.
+bench-local:
+	set -a; . bench/.env; set +a; $(RUN) bench/run_local.py
+
+bench-local-smoke:
+	set -a; . bench/.env; set +a; $(RUN) bench/run_local.py --smoke
 
 # Safety net: terminate any leftover flux-bench-* pods.
 bench-down:

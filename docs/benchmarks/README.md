@@ -15,6 +15,12 @@ verifies byte-identity, and **always tears the pods down**.
 > `make bench-xorb`). Short version: the incumbent wins 13–18×, and the gap is
 > architectural (N independent congestion windows vs one). Read that report
 > before considering Flux for that workload.
+>
+> **Local dev box ↔ pod study:** for "how does Flux compare for moving files
+> between my machine and a pod?", see [`local-report.md`](local-report.md)
+> (`make bench-local`). Short version: upload is uplink-bound (no winner),
+> download should use **runpodctl** (line rate, NAT-agnostic), and Flux *cannot
+> download* to a NAT'd dev box on Runpod (ICE/TURN can't traverse the static DNAT).
 
 ## What it compares
 
