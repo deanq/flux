@@ -65,3 +65,29 @@ func (p *memPeer) acceptControl(ctx context.Context) (io.ReadWriteCloser, error)
 	return p.accept(ctx)
 }
 func (p *memPeer) acceptData(ctx context.Context) (io.ReadCloser, error) { return p.accept(ctx) }
+
+// newMemTransportMesh builds n connected in-memory peer pairs, returning the
+// sender-side and receiver-side views index-aligned (pair i links sConns[i] to
+// rConns[i]). Used to test multiConn striping.
+func newMemTransportMesh(n int) ([]sendConn, []recvConn) {
+	return newMemTransportMeshAsym(n, n)
+}
+
+// newMemTransportMeshAsym is like newMemTransportMesh but the sender uses only
+// ns connections while the receiver listens on nr (ns <= nr); the extra
+// receiver peers never see data, modelling an N-mismatch.
+func newMemTransportMeshAsym(ns, nr int) ([]sendConn, []recvConn) {
+	pairs := max(ns, nr)
+	sConns := make([]sendConn, 0, ns)
+	rConns := make([]recvConn, 0, nr)
+	for i := 0; i < pairs; i++ {
+		s, r := newMemTransportPair()
+		if i < ns {
+			sConns = append(sConns, s)
+		}
+		if i < nr {
+			rConns = append(rConns, r)
+		}
+	}
+	return sConns, rConns
+}

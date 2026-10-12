@@ -11,8 +11,9 @@ import (
 // Session runs one transfer over an established QUIC connection. Callers obtain
 // the connection elsewhere (SP2: signaling + NAT traversal) and inject it here.
 type Session struct {
-	conn *quic.Conn
 	cfg  config
+	send sendConn
+	recv recvConn
 
 	mu  sync.Mutex
 	err error
@@ -20,11 +21,19 @@ type Session struct {
 
 // NewSession wraps an established QUIC connection.
 func NewSession(conn *quic.Conn, opts ...Option) *Session {
+	return NewSessionMulti([]*quic.Conn{conn}, opts...)
+}
+
+// NewSessionMulti wraps N established QUIC connections; data streams are striped
+// across them for N independent congestion windows. One connection reproduces
+// the single-connection behavior exactly.
+func NewSessionMulti(conns []*quic.Conn, opts ...Option) *Session {
 	cfg := defaultConfig()
 	for _, o := range opts {
 		o(&cfg)
 	}
-	return &Session{conn: conn, cfg: cfg}
+	mc := &multiConn{conns: conns}
+	return &Session{cfg: cfg, send: mc, recv: mc}
 }
 
 // Send transfers the given paths (resolved relative to root) to the peer. It
@@ -34,7 +43,7 @@ func (s *Session) Send(ctx context.Context, root string, paths []string) (<-chan
 	ch := make(chan Progress, 256)
 	go func() {
 		defer close(ch)
-		s.setErr(runSender(ctx, quicConn{s.conn}, root, paths, s.cfg, ch))
+		s.setErr(runSender(ctx, s.send, root, paths, s.cfg, ch))
 	}()
 	return ch, nil
 }
@@ -46,7 +55,7 @@ func (s *Session) Receive(ctx context.Context, dest string) (<-chan Progress, er
 	ch := make(chan Progress, 256)
 	go func() {
 		defer close(ch)
-		s.setErr(runReceiver(ctx, quicConn{s.conn}, dest, s.cfg, ch))
+		s.setErr(runReceiver(ctx, s.recv, dest, s.cfg, ch))
 	}()
 	return ch, nil
 }
