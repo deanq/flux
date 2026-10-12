@@ -56,7 +56,7 @@ func bindTransferFlags(fs *flag.FlagSet) *transferFlags {
 	fs.Var(&tf.turn, "turn", "TURN server URL as turn:host:port?user:pass (repeatable)")
 	fs.BoolVar(&tf.direct, "direct", false, "direct mode: connect to a reachable peer without signaling/ICE")
 	fs.StringVar(&tf.listen, "listen", ":7000", "direct recv: UDP address to listen on")
-	fs.StringVar(&tf.peer, "peer", "", "direct send: peer HOST:PORT to dial")
+	fs.StringVar(&tf.peer, "peer", "", "direct send: peer HOST:PORT to dial, or a comma-separated list of N HOST:PORT in container-port order (non-consecutive public ports)")
 	fs.StringVar(&tf.certFile, "cert", "", "direct mode: shared certificate PEM (from `flux keygen`)")
 	fs.StringVar(&tf.keyFile, "key", "", "direct mode: shared key PEM (from `flux keygen`)")
 	fs.StringVar(&tf.relayURL, "relay-url", envOr("FLUX_RELAY_URL", ""), "relay WebSocket URL; when set, tried before ICE")
@@ -162,6 +162,21 @@ func (tf *transferFlags) loadCert() (sharedCert, error) {
 	return sharedCert{cert: cert, fp: fp}, nil
 }
 
+// splitPeers parses --peer: one HOST:PORT or a comma-separated list in
+// container-port order (index-aligned with the listener's ports).
+func splitPeers(peer string) ([]string, error) {
+	var out []string
+	for _, p := range strings.Split(peer, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--peer HOST:PORT[,HOST:PORT...] is required in --direct mode")
+	}
+	return out, nil
+}
+
 func (tf *transferFlags) senderConn(ctx context.Context) ([]*quic.Conn, error) {
 	tf.applyUDPBuffer() // before any socket is created
 	if tf.direct {
@@ -172,8 +187,20 @@ func (tf *transferFlags) senderConn(ctx context.Context) ([]*quic.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
+		peers, perr := splitPeers(tf.peer)
+		if perr != nil {
+			return nil, perr
+		}
+		n := tf.effectiveConns()
 		fmt.Fprintf(os.Stderr, "flux: direct dial %s…\n", tf.peer)
-		return connect.DialDirectMulti(ctx, tf.peer, sc.cert, sc.fp, tf.effectiveConns())
+		switch {
+		case len(peers) == 1:
+			return connect.DialDirectMulti(ctx, peers[0], sc.cert, sc.fp, n)
+		case len(peers) == n:
+			return connect.DialDirectAddrs(ctx, peers, sc.cert, sc.fp)
+		default:
+			return nil, fmt.Errorf("--peer lists %d addresses but --conns is %d; pass one address (consecutive ports) or exactly %d", len(peers), n, n)
+		}
 	}
 	cfg, err := tf.config(signalproto.RoleSender)
 	if err != nil {

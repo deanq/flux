@@ -12,7 +12,8 @@ Two directions, and NAT makes them asymmetric for Flux:
     (new) runs `flux signal` + `flux relay` on the pod and the Mac dials out over
     TCP with --conns N, so it completes. `flux` is the old ICE/TURN baseline
     (known to hang on Runpod's static DNAT).
-  * `flux-nconn` (upload): --direct --conns N over N consecutive UDP ports.
+  * `flux-nconn` (upload): --direct --conns N; container ports 7000..7000+N-1,
+    dialed via an explicit --peer list of their (arbitrary) mapped public ports.
   Env: BENCH_CONNS=4, BENCH_UDP_BATCH=1, BENCH_UP_TOOLS, BENCH_DOWN_TOOLS.
     The TCP tools and runpodctl have no such constraint.
 
@@ -159,18 +160,20 @@ def up_flux(fleet, pod, src: Path, name: str) -> float:
 
 
 def up_flux_nconn(fleet, pod, src: Path, name: str) -> float:
-    """Direct upload over FLUX_CONNS consecutive UDP ports (same --conns both ends)."""
-    base = pod.pub.get(BASE_UDP, ("", 0))[1]
-    mapped = [pod.pub.get(BASE_UDP + i, ("", 0))[1] for i in range(FLUX_CONNS)]
-    if not base or mapped != list(range(base, base + FLUX_CONNS)):
-        raise RuntimeError(f"public UDP ports not consecutive: {mapped}")
+    """Direct upload over FLUX_CONNS UDP ports (same --conns both ends)."""
+    # Public ports are mapped arbitrarily: pass an explicit list in
+    # container-port order (index-aligned with the listener's 7000, 7001, ...).
+    missing = [BASE_UDP + i for i in range(FLUX_CONNS) if BASE_UDP + i not in pod.pub]
+    if missing:
+        raise RuntimeError(f"container UDP ports not mapped on pod: {missing}")
+    peers = ",".join(f"{pod.public_ip}:{pod.pub[BASE_UDP + i][1]}" for i in range(FLUX_CONNS))
     recv = fleet.ssh_bg(pod, f"{FLUX_ENV} flux recv /root/dst --direct --listen :{BASE_UDP} "
                              f"--conns {FLUX_CONNS} --cert {CERT} --key {KEY} "
                              f">/root/flux_recv.log 2>&1")
     try:
         time.sleep(3)
         t0 = time.monotonic()
-        loc(f"{FLUX_ENV} {FLUX} send {src} --direct --peer {pod.public_ip}:{base} "
+        loc(f"{FLUX_ENV} {FLUX} send {src} --direct --peer {peers} "
             f"--conns {FLUX_CONNS} --cert {LCERT} --key {LKEY}")
         return time.monotonic() - t0
     finally:
@@ -276,7 +279,7 @@ def down_flux_relay(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
                                  f"--relay-url ws://127.0.0.1:{RELAY_PORT} --conns {FLUX_CONNS} "
                                  f">/root/flux_send.log 2>&1")
         try:
-            time.sleep(1)
+            _await_pod_log(fleet, pod, "/root/flux_send.log")
             t0 = time.monotonic()
             try:
                 loc(f"{FLUX_ENV} {FLUX} recv {dst} --code {code} "
@@ -293,6 +296,17 @@ def down_flux_relay(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
     finally:
         _kill(relay)
         _kill(signal)
+
+
+def _await_pod_log(fleet, pod, path: str, tries: int = 30) -> None:
+    """Poll until the pod-side process wrote its first log line (sender has
+    started and dialed signaling), bounded; proceed regardless on timeout."""
+    for _ in range(tries):
+        out = fleet.ssh(pod, f"cat {path} 2>/dev/null", check=False).stdout
+        if out.strip():
+            return
+        time.sleep(0.5)
+    print(f"  warn: {path} still empty after {tries * 0.5:.0f}s; proceeding", flush=True)
 
 
 def down_http(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
@@ -377,6 +391,8 @@ def main() -> int:
 
     up_tools = ["flux", "flux-nconn", "scp", "rsync", "rclone", "runpodctl"]
     down_tools = ["flux-relay", "flux", "http-ntcp", "scp", "rsync", "rclone", "runpodctl"]
+    if smoke:  # skip the old ICE `flux` download (up to 150s hang per rep)
+        down_tools = ["flux-relay", "http-ntcp", "runpodctl"]
     if os.environ.get("BENCH_UP_TOOLS"):
         up_tools = os.environ["BENCH_UP_TOOLS"].split(",")
     if os.environ.get("BENCH_DOWN_TOOLS"):
@@ -431,7 +447,7 @@ def main() -> int:
                 try:
                     dt = UP[tool](fleet, pod, lsrc, "upblob")
                     ok = sha_pod(fleet, pod, "/root/dst/upblob") == up_sha
-                    rec |= {"seconds": dt, "mibps": up_mib / dt if dt > 0 else 0, "ok": ok}
+                    rec |= {"seconds": dt, "mibps": up_mib / dt if dt > 0 else 0, "ok": ok, "sha_match": ok}
                     print(f"  up   {tool:10} rep{rep}: {dt:8.2f}s {rec['mibps']:7.1f} MiB/s ok={ok}", flush=True)
                 except Exception as e:
                     rec |= {"error": str(e)[:200], "ok": False}
@@ -452,7 +468,7 @@ def main() -> int:
                 try:
                     dt = DOWN[tool](fleet, pod, ddst, "dnblob", podsrc)
                     ok = sha_local(ddst / "dnblob") == dn_sha if (ddst / "dnblob").exists() else False
-                    rec |= {"seconds": dt, "mibps": down_mib / dt if dt > 0 else 0, "ok": ok}
+                    rec |= {"seconds": dt, "mibps": down_mib / dt if dt > 0 else 0, "ok": ok, "sha_match": ok}
                     print(f"  down {tool:10} rep{rep}: {dt:8.2f}s {rec['mibps']:7.1f} MiB/s ok={ok}", flush=True)
                 except Exception as e:
                     rec |= {"error": str(e)[:200], "ok": False}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -136,6 +137,57 @@ func TestDirectMultiTransfers(t *testing.T) {
 	// ~1 MiB over 16 KiB chunks → ~64 chunks striped across the 3 conns.
 	content := bytes.Repeat([]byte("direct-multi!"), 80000)
 	driveTransfer(t, ctx, cli, srv, content)
+}
+
+// TestDialDirectAddrsExplicitNonConsecutive proves the explicit-list dial path:
+// listeners on arbitrary (non-consecutive) ports, dialed by an explicit list.
+func TestDialDirectAddrsExplicitNonConsecutive(t *testing.T) {
+	const n = 3
+	cert, fp, err := GenerateSharedCert()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	addrs := make([]string, n)
+	lns := make([]*directListener, n)
+	for i := range addrs {
+		addrs[i] = freeUDPAddr(t)
+		ln, lerr := listenDirectUDP(addrs[i], cert, fp)
+		if lerr != nil {
+			t.Fatalf("listen %s: %v", addrs[i], lerr)
+		}
+		lns[i] = ln
+	}
+	srv := make([]*quic.Conn, n)
+	var wg sync.WaitGroup
+	for i := range lns {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			srv[i], _ = lns[i].Accept(ctx)
+		}(i)
+	}
+	cli, err := DialDirectAddrs(ctx, addrs, cert, fp)
+	if err != nil {
+		t.Fatalf("dial addrs: %v", err)
+	}
+	wg.Wait()
+	for i, c := range srv {
+		if c == nil {
+			t.Fatalf("listener %d accepted nothing", i)
+		}
+		defer lns[i].Close()
+	}
+	driveTransfer(t, ctx, cli, srv, bytes.Repeat([]byte("explicit-list"), 80000))
+}
+
+func TestDialDirectAddrsEmpty(t *testing.T) {
+	cert, fp, _ := GenerateSharedCert()
+	if _, err := DialDirectAddrs(context.Background(), nil, cert, fp); err == nil {
+		t.Fatal("want error for empty addr list")
+	}
 }
 
 func TestConnectMultiCompletesOverRelayOnly(t *testing.T) {

@@ -12,9 +12,12 @@ ranges). Transfers a whole model's ranges cross-DC and compares:
                   short-lived connections dodge the single-connection loss
                   collapse seen on long transfers).
   * flux-nconn  — BENCH_CONNS (default 4) Flux QUIC connections over N real
-                  direct UDP 4-tuples (`--direct --conns N`, consecutive ports
-                  7000..7000+N-1 on each pod). The throughput path; compare with
+                  direct UDP 4-tuples (`--direct --conns N`; container ports
+                  7000..7000+N-1, dialed via an explicit --peer list of their
+                  mapped public ports). The throughput path; compare with
                   flux-batch (1 conn) for the N-vs-1 delta.
+  * flux-relay  — cross-DC fallback (opt-in via BENCH_MODES): signal+relay on the
+                  server pod, N relay conns over TCP. Not in the default list.
   * scp         — one familiar reference (small model only).
 
 Payloads are DISK-backed on purpose: the cross-DC WAN (~13-70 MiB/s) is far
@@ -53,9 +56,10 @@ FLUX_CONNS = int(os.environ.get("BENCH_CONNS", "4"))
 UDP_BATCH = os.environ.get("BENCH_UDP_BATCH", "1")
 FLUX_ENV = f"QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true FLUX_UDP_BATCH={UDP_BATCH}"
 BASE_UDP = 7000
-# ssh, N consecutive flux UDP ports, http, iperf
+RELAY_PORT = 8081
+# ssh, N flux UDP ports (container side consecutive), http, iperf, signal, relay
 PORTS_XORB = ",".join(["22/tcp"] + [f"{BASE_UDP + i}/udp" for i in range(FLUX_CONNS)]
-                      + ["9009/tcp", "5201/tcp"])
+                      + ["9009/tcp", "5201/tcp", "8080/tcp", f"{RELAY_PORT}/tcp"])
 if os.environ.get("BENCH_DISABLE_GSO") == "1":
     FLUX_ENV += " QUIC_GO_DISABLE_GSO=true"
 
@@ -178,21 +182,21 @@ def run_flux_nconn(fleet: Fleet, server: Pod, client: Pod, label: str,
     """One send/recv pair over FLUX_CONNS direct UDP 4-tuples."""
     srcdir = f"/root/model/{label}"
     dstdir = f"/root/dst/fluxn-{label}"
-    base = client.pub.get(BASE_UDP, ("", 0))[1]
-    mapped = [client.pub.get(BASE_UDP + i, ("", 0))[1] for i in range(FLUX_CONNS)]
-    # --direct dials N consecutive ports from --peer, so the PUBLIC ports must
-    # be consecutive too. Fail loudly (recorded per-rep) rather than mis-measure.
-    if not base or mapped != list(range(base, base + FLUX_CONNS)):
-        raise RuntimeError(f"public UDP ports not consecutive: {mapped}")
+    # Public ports are mapped arbitrarily: pass an explicit list in
+    # container-port order (index-aligned with the listener's 7000, 7001, ...).
+    missing = [BASE_UDP + i for i in range(FLUX_CONNS) if BASE_UDP + i not in client.pub]
+    if missing:
+        raise RuntimeError(f"container UDP ports not mapped on client pod: {missing}")
+    peers = ",".join(f"{client.public_ip}:{client.pub[BASE_UDP + i][1]}"
+                     for i in range(FLUX_CONNS))
     sh(fleet, client, f"rm -rf {dstdir} && mkdir -p {dstdir}")
     recv = fleet.ssh_bg(client, f"{FLUX_ENV} flux recv {dstdir} --direct --listen :{BASE_UDP} "
                                 f"--conns {FLUX_CONNS} --cert {CERT} --key {KEY} "
                                 f">/root/flux_recv.log 2>&1")
     try:
         time.sleep(3)
-        peer = f"{client.public_ip}:{base}"
         t0 = time.monotonic()
-        res = sh(fleet, server, f"{FLUX_ENV} flux send {srcdir}/r* --direct --peer {peer} "
+        res = sh(fleet, server, f"{FLUX_ENV} flux send {srcdir}/r* --direct --peer {peers} "
                                 f"--conns {FLUX_CONNS} --cert {CERT} --key {KEY} "
                                 f">/root/flux_send.log 2>&1", timeout=3600, check=False)
         dt = time.monotonic() - t0
@@ -202,6 +206,47 @@ def run_flux_nconn(fleet: Fleet, server: Pod, client: Pod, label: str,
         return dt, dstdir
     finally:
         _kill(recv)
+
+
+def run_flux_relay(fleet: Fleet, server: Pod, client: Pod, label: str,
+                   names: list[str]) -> tuple[float, str]:
+    """Relay fallback: `flux signal` + `flux relay` on the SERVER pod (A); the
+    sender (A) dials loopback, the receiver (client) dials A's mapped TCP ports."""
+    srcdir = f"/root/model/{label}"
+    dstdir = f"/root/dst/fluxrl-{label}"
+    sig_port = server.pub.get(8080, ("", 0))[1]
+    relay_port = server.pub.get(RELAY_PORT, ("", 0))[1]
+    if not sig_port or not relay_port:
+        raise RuntimeError("signaling/relay ports not mapped on server pod")
+    sh(fleet, client, f"rm -rf {dstdir} && mkdir -p {dstdir}")
+    code = "xorbrelay"
+    signal = fleet.ssh_bg(server, f"{FLUX_ENV} RUNPOD_API_KEY=x flux signal --addr :8080 --dev "
+                                  f">/root/flux_signal.log 2>&1")
+    relay = fleet.ssh_bg(server, f"{FLUX_ENV} RUNPOD_API_KEY=x flux relay --listen :{RELAY_PORT} "
+                                 f"--dev >/root/flux_relay.log 2>&1")
+    recv = send = None
+    try:
+        time.sleep(3)
+        recv = fleet.ssh_bg(client, f"{FLUX_ENV} RUNPOD_API_KEY=x flux recv {dstdir} --code {code} "
+                                    f"--signal ws://{server.public_ip}:{sig_port}/ws "
+                                    f"--relay-url ws://{server.public_ip}:{relay_port} "
+                                    f"--conns {FLUX_CONNS} >/root/flux_recv.log 2>&1")
+        time.sleep(2)
+        t0 = time.monotonic()
+        res = sh(fleet, server, f"{FLUX_ENV} RUNPOD_API_KEY=x flux send {srcdir}/r* --code {code} "
+                                f"--signal ws://127.0.0.1:8080/ws "
+                                f"--relay-url ws://127.0.0.1:{RELAY_PORT} --conns {FLUX_CONNS} "
+                                f">/root/flux_send.log 2>&1", timeout=3600, check=False)
+        dt = time.monotonic() - t0
+        if res.returncode != 0:
+            slog = sh(fleet, server, "tail -2 /root/flux_send.log", check=False).stdout
+            raise RuntimeError(f"flux relay rc={res.returncode}: {slog!r}")
+        return dt, dstdir
+    finally:
+        _kill(send)
+        _kill(recv)
+        _kill(relay)
+        _kill(signal)
 
 
 def run_flux_range(fleet: Fleet, server: Pod, client: Pod, label: str,
@@ -356,6 +401,8 @@ def main() -> int:
                             dt, dstdir = run_flux_batch(fleet, server, client, label, names)
                         elif mode == "flux-nconn":
                             dt, dstdir = run_flux_nconn(fleet, server, client, label, names)
+                        elif mode == "flux-relay":
+                            dt, dstdir = run_flux_relay(fleet, server, client, label, names)
                         elif mode == "flux-range":
                             dt, dstdir, ok, failed, retries = run_flux_range(
                                 fleet, server, client, label, names)

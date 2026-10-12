@@ -99,15 +99,14 @@ Added for the relay + N-conn transport work. Existing baselines are unchanged.
 
 | Runner | Mode | What it does |
 |--------|------|--------------|
-| `bench/run_xorb.py` | `flux-nconn` | cross-DC, both pods public: `flux send/recv --direct --conns N`. N UDP ports `7000..7000+N-1` are mapped on each pod; the sender dials N consecutive public ports. Compare with single-conn `flux-batch` (N-vs-1) and `http-ntcp`. |
+| `bench/run_xorb.py` | `flux-nconn` | cross-DC, both pods public: `flux send/recv --direct --conns N`. N container UDP ports `7000..7000+N-1` are mapped on each pod; the sender passes `--peer` as an explicit comma-separated list of their (arbitrary) mapped public ports, in container-port order. Compare with single-conn `flux-batch` (N-vs-1) and `http-ntcp`. |
 | `bench/run_local.py` | down `flux-relay` | pod -> NAT'd Mac. Pod runs `flux signal --addr :8080 --dev`, `flux relay --listen :8081 --dev`, and `flux send --relay-url ws://127.0.0.1:8081 --signal ws://127.0.0.1:8080/ws`. Mac runs `flux recv --relay-url ws://POD:RELAYPORT --signal ws://POD:SIGPORT/ws --conns N`. Must **complete** (sha256 match); the old ICE/TURN `flux` mode hangs here. Plain `ws://` (the dev servers have no TLS). |
 | `bench/run_local.py` | up `flux-nconn` | Mac -> pod direct upload with `--conns N`. |
 
 Env knobs: `BENCH_CONNS` (default 4), `BENCH_UDP_BATCH` (-> `FLUX_UDP_BATCH`,
 default 1 = native UDP), plus the existing `BENCH_MODELS/MODES/REPS`,
-`BENCH_UP_TOOLS/DOWN_TOOLS`, `BENCH_HTTP_CONNS`. If the platform does not assign
-consecutive public UDP ports, `flux-nconn` records an error per rep instead of
-measuring something else.
+`BENCH_UP_TOOLS/DOWN_TOOLS`, `BENCH_HTTP_CONNS`. `flux-relay` also exists in `run_xorb.py` (opt-in via `BENCH_MODES`) as the
+cross-DC fallback: signal+relay on the server pod, receiver dials its mapped TCP ports.
 
 Each runner prints gate lines at the end: flux completes, and flux within 2x of
 N-TCP HTTP (`bench/_util.py`: `within_factor`, `assert_completed`,

@@ -239,12 +239,23 @@ func DialDirectMulti(ctx context.Context, addr string, cert tls.Certificate, pee
 	if err != nil {
 		return nil, err
 	}
-	conns := make([]*quic.Conn, n)
+	return DialDirectAddrs(ctx, addrs, cert, peerFP)
+}
+
+// DialDirectAddrs dials one QUIC connection per explicit host:port, all pinning
+// the same shared cert and peerFP. Use it when the peer's public ports are not
+// consecutive (e.g. NAT/port-mapping assigns them arbitrarily). The returned
+// conns are index-aligned with addrs. Every conn is torn down when ctx is done.
+func DialDirectAddrs(ctx context.Context, addrs []string, cert tls.Certificate, peerFP string) ([]*quic.Conn, error) {
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("connect: no direct addresses to dial")
+	}
+	conns := make([]*quic.Conn, len(addrs))
 	for i, a := range addrs {
 		c, derr := DialDirect(ctx, a, cert, peerFP)
 		if derr != nil {
 			closeConns(conns)
-			return nil, fmt.Errorf("connect: dial conn %d of %d: %w", i, n, derr)
+			return nil, fmt.Errorf("connect: dial conn %d of %d: %w", i, len(addrs), derr)
 		}
 		conns[i] = c
 	}

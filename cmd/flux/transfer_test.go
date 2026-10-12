@@ -128,3 +128,13 @@ func TestUDPBufferAppliedBothRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitPeers(t *testing.T) {
+	got, err := splitPeers("1.2.3.4:10, 1.2.3.4:55 ,1.2.3.4:7")
+	if err != nil || len(got) != 3 || got[0] != "1.2.3.4:10" || got[1] != "1.2.3.4:55" || got[2] != "1.2.3.4:7" {
+		t.Fatalf("got %v, %v (order must be preserved, not sorted)", got, err)
+	}
+	if _, err := splitPeers(" , "); err == nil {
+		t.Fatal("want error for empty list")
+	}
+}
