@@ -3,9 +3,11 @@ package connect
 import (
 	"bytes"
 	"context"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,51 @@ func startRelayServer(t *testing.T) string {
 	srv := httptest.NewServer(relay.New(anyAccount{}).Handler())
 	t.Cleanup(srv.Close)
 	return "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
+// freeConsecutiveBase finds a base host:port such that n consecutive UDP ports
+// are all free, then releases them (mirrors freeUDPAddr in wansim_test.go but
+// for a run of ports). Avoids hard-coding ports that another test or a prior
+// run might still hold.
+func freeConsecutiveBase(t *testing.T, n int) string {
+	t.Helper()
+	for attempt := 0; attempt < 50; attempt++ {
+		c0, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		base := c0.LocalAddr().(*net.UDPAddr).Port
+		held := []*net.UDPConn{c0}
+		ok := true
+		for i := 1; i < n; i++ {
+			c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: base + i})
+			if err != nil {
+				ok = false
+				break
+			}
+			held = append(held, c)
+		}
+		for _, c := range held {
+			c.Close()
+		}
+		if ok {
+			return net.JoinHostPort("127.0.0.1", strconv.Itoa(base))
+		}
+	}
+	t.Fatalf("could not find %d consecutive free UDP ports", n)
+	return ""
+}
+
+// assertAllCarriedData fails unless every conn sent at least minBytes, proving
+// the transfer's striping kept all N connections live (a dropped or idle conn
+// would fall below the threshold, which excludes handshake/control overhead).
+func assertAllCarriedData(t *testing.T, conns []*quic.Conn, minBytes uint64) {
+	t.Helper()
+	for i, c := range conns {
+		if got := c.ConnectionStats().BytesSent; got < minBytes {
+			t.Errorf("conn %d sent only %d bytes (< %d): striping left a conn idle/dead", i, got, minBytes)
+		}
+	}
 }
 
 // driveTransfer runs a full flux transfer from cli → srv and asserts the file
@@ -54,6 +101,10 @@ func driveTransfer(t *testing.T, ctx context.Context, cli, srv []*quic.Conn, con
 	if !bytes.Equal(got, content) {
 		t.Fatalf("content mismatch: got %d bytes want %d", len(got), len(content))
 	}
+
+	// Every sender conn must have carried real transfer data (one chunk's worth
+	// at minimum), proving the stripe distributed across all N conns.
+	assertAllCarriedData(t, cli, multiChunk)
 }
 
 func TestDirectMultiTransfers(t *testing.T) {
@@ -65,14 +116,14 @@ func TestDirectMultiTransfers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	base := "127.0.0.1:39100"
+	base := freeConsecutiveBase(t, n)
 	srvCh := make(chan []*quic.Conn, 1)
 	go func() {
 		c, _ := ListenDirectMulti(ctx, base, cert, fp, n)
 		srvCh <- c
 	}()
-	time.Sleep(150 * time.Millisecond) // let the N listeners bind
-
+	// No sleep: ListenDirectMulti binds all ports before accepting, and QUIC
+	// Initials retransmit until the listener is up, so the dial self-synchronizes.
 	cli, err := DialDirectMulti(ctx, base, cert, fp, n)
 	if err != nil {
 		t.Fatalf("dial multi: %v", err)

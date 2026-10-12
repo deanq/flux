@@ -39,6 +39,10 @@ const alpn = "flux/1"
 // before the switchConn reverts to the relay floor.
 const directSilenceWindow = 5 * time.Second
 
+// negotiateTimeout bounds the conn-count handshake on conn 0, so a silent or
+// mismatched peer cannot hang establishment even on a cancel-only context.
+const negotiateTimeout = 30 * time.Second
+
 // virtualRemote is the stable address QUIC sees for every relay-backed conn.
 // Relay paths are point-to-point and ignore it; it exists only so quic-go has a
 // fixed peer address and never triggers path migration across a promote/revert.
@@ -248,10 +252,19 @@ func ConnectMulti(ctx context.Context, cfg Config, n int) ([]*quic.Conn, error) 
 
 	// Broker the peer's cert fingerprint over the signaling server, and (only
 	// when STUN is configured) hand back a background direct-upgrade probe.
-	peerFP, probe, err := brokerAndProbe(ctx, cfg, selfFP)
+	// cleanup releases the signaling socket + ICE agent; it is idempotent.
+	peerFP, probe, cleanup, err := brokerAndProbe(ctx, cfg, selfFP)
 	if err != nil {
 		return nil, err
 	}
+	// On any early-return error, release the signaling socket/agent here. On
+	// success, either the probe goroutine owns cleanup (STUN) or we call it
+	// directly below (no STUN), so this defer becomes a no-op.
+	defer func() {
+		if !success {
+			cleanup()
+		}
+	}()
 
 	// Conn 0 first: it carries flux's control stream and the n handshake.
 	sc0 := newSwitchConn(rc.Path(0), virtualRemote)
@@ -278,10 +291,13 @@ func ConnectMulti(ctx context.Context, cfg Config, n int) ([]*quic.Conn, error) 
 		conns = append(conns, c)
 	}
 
-	// Background direct upgrade for conn 0 (no-op without STUN). The remaining
-	// conns ride the relay floor; see task-4-report for the multi-path note.
+	// Background direct upgrade for conn 0 (STUN only). The probe goroutine owns
+	// cleanup; without a probe, signaling is done now. The remaining conns ride
+	// the relay floor; see task-4-report for the multi-path note.
 	if probe != nil {
 		go probe(ctx, sc0)
+	} else {
+		cleanup()
 	}
 
 	// Release the shared relay socket once the caller is done.
@@ -331,6 +347,13 @@ func quicOverSwitch(ctx context.Context, role signalproto.Role, sc *switchConn, 
 // stream on conn 0 and returns the minimum. The sender opens the stream (it is
 // stream 0, accepted before flux's control stream); the receiver accepts it.
 func negotiateConns(ctx context.Context, role signalproto.Role, conn *quic.Conn, want int) (int, error) {
+	// quic stream Read/Write ignore ctx cancellation, and the keepalive defeats
+	// idle timeout, so a stalled/mismatched peer would hang forever. Bound it two
+	// ways: a fixed stream deadline, and a ctx-cancel hook that closes conn 0
+	// (which unblocks any parked stream op).
+	stop := context.AfterFunc(ctx, func() { conn.CloseWithError(0, "negotiation canceled") })
+	defer stop()
+
 	var stream *quic.Stream
 	var err error
 	if role == signalproto.RoleSender {
@@ -342,9 +365,7 @@ func negotiateConns(ctx context.Context, role signalproto.Role, conn *quic.Conn,
 		return 0, err
 	}
 	defer stream.Close()
-	if dl, ok := ctx.Deadline(); ok {
-		_ = stream.SetDeadline(dl)
-	}
+	_ = stream.SetDeadline(time.Now().Add(negotiateTimeout))
 
 	mine := make([]byte, 4)
 	binary.BigEndian.PutUint32(mine, uint32(want))
@@ -374,14 +395,15 @@ func negotiateConns(ctx context.Context, role signalproto.Role, conn *quic.Conn,
 }
 
 // brokerAndProbe performs fingerprint brokering over the signaling server and
-// returns the peer's fingerprint. When STUN is configured it also returns a
+// returns the peer's fingerprint plus an idempotent cleanup that releases the
+// signaling socket and ICE agent. When STUN is configured it also returns a
 // background probe that runs an ICE agent and, on a validated direct path,
-// promotes the given switchConn; without STUN it returns a nil probe and closes
-// the signaling socket before returning (pure relay).
-func brokerAndProbe(ctx context.Context, cfg Config, selfFP string) (string, func(context.Context, *switchConn), error) {
+// promotes the given switchConn (the probe owns cleanup); without STUN the
+// probe is nil and the caller owns cleanup (pure relay).
+func brokerAndProbe(ctx context.Context, cfg Config, selfFP string) (string, func(context.Context, *switchConn), func(), error) {
 	urls, err := gatherURLs(cfg)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 
 	var agent *ice.Agent
@@ -393,12 +415,12 @@ func brokerAndProbe(ctx context.Context, cfg Config, selfFP string) (string, fun
 			CandidateTypes: candidateTypes(urls),
 		})
 		if err != nil {
-			return "", nil, fmt.Errorf("connect: new ICE agent: %w", err)
+			return "", nil, nil, fmt.Errorf("connect: new ICE agent: %w", err)
 		}
 		ufrag, pwd, err = agent.GetLocalUserCredentials()
 		if err != nil {
 			agent.Close()
-			return "", nil, fmt.Errorf("connect: local ICE credentials: %w", err)
+			return "", nil, nil, fmt.Errorf("connect: local ICE credentials: %w", err)
 		}
 	}
 
@@ -409,13 +431,19 @@ func brokerAndProbe(ctx context.Context, cfg Config, selfFP string) (string, fun
 		if agent != nil {
 			agent.Close()
 		}
-		return "", nil, fmt.Errorf("connect: dial signaling server: %w", err)
+		return "", nil, nil, fmt.Errorf("connect: dial signaling server: %w", err)
 	}
+	// cleanup is idempotent: the caller runs it on an early-return error, while
+	// on success exactly one owner (the probe goroutine, or ConnectMulti for the
+	// no-STUN case) runs it. The sync.Once makes any overlap safe.
+	var cleanupOnce sync.Once
 	cleanup := func() {
-		ws.Close(websocket.StatusNormalClosure, "")
-		if agent != nil {
-			agent.Close()
-		}
+		cleanupOnce.Do(func() {
+			ws.Close(websocket.StatusNormalClosure, "")
+			if agent != nil {
+				agent.Close()
+			}
+		})
 	}
 
 	var wsMu sync.Mutex
@@ -436,7 +464,7 @@ func brokerAndProbe(ctx context.Context, cfg Config, selfFP string) (string, fun
 			}
 		}); err != nil {
 			cleanup()
-			return "", nil, fmt.Errorf("connect: OnCandidate: %w", err)
+			return "", nil, nil, fmt.Errorf("connect: OnCandidate: %w", err)
 		}
 	}
 
@@ -444,7 +472,7 @@ func brokerAndProbe(ctx context.Context, cfg Config, selfFP string) (string, fun
 		Code: cfg.Code, Role: cfg.Role, Fingerprint: selfFP, Ufrag: ufrag, Pwd: pwd,
 	}); err != nil {
 		cleanup()
-		return "", nil, fmt.Errorf("connect: send hello: %w", err)
+		return "", nil, nil, fmt.Errorf("connect: send hello: %w", err)
 	}
 
 	pairedCh := make(chan signalproto.Paired, 1)
@@ -490,15 +518,16 @@ func brokerAndProbe(ctx context.Context, cfg Config, selfFP string) (string, fun
 	case peer = <-pairedCh:
 	case err = <-errCh:
 		cleanup()
-		return "", nil, err
+		return "", nil, nil, err
 	case <-ctx.Done():
 		cleanup()
-		return "", nil, ctx.Err()
+		return "", nil, nil, ctx.Err()
 	}
 
 	if agent == nil {
-		cleanup() // signaling no longer needed; floor is the relay
-		return peer.Fingerprint, nil, nil
+		// No direct probe: hand cleanup back so ConnectMulti closes signaling
+		// once establishment is done (or on an early-return error).
+		return peer.Fingerprint, nil, cleanup, nil
 	}
 
 	probe := func(pctx context.Context, sc *switchConn) {
@@ -522,7 +551,7 @@ func brokerAndProbe(ctx context.Context, cfg Config, selfFP string) (string, fun
 		<-pctx.Done()
 		iceConn.Close()
 	}
-	return peer.Fingerprint, probe, nil
+	return peer.Fingerprint, probe, cleanup, nil
 }
 
 func quicOverICE(ctx context.Context, role signalproto.Role, iceConn *ice.Conn, cert tls.Certificate, peerFP string) (*quic.Conn, error) {
