@@ -8,8 +8,12 @@ croc-based transfer) — plus an iperf3 ceiling.
 Two directions, and NAT makes them asymmetric for Flux:
 
   * UPLOAD (local -> pod): Flux `--direct` dials the pod's public UDP port. Clean.
-  * DOWNLOAD (pod -> local): the pod cannot dial a NAT'd laptop, so Flux uses its
-    signaling + ICE/TURN path (signaling server runs on the pod's public IP).
+  * DOWNLOAD (pod -> local): the pod cannot dial a NAT'd laptop. `flux-relay`
+    (new) runs `flux signal` + `flux relay` on the pod and the Mac dials out over
+    TCP with --conns N, so it completes. `flux` is the old ICE/TURN baseline
+    (known to hang on Runpod's static DNAT).
+  * `flux-nconn` (upload): --direct --conns N over N consecutive UDP ports.
+  Env: BENCH_CONNS=4, BENCH_UDP_BATCH=1, BENCH_UP_TOOLS, BENCH_DOWN_TOOLS.
     The TCP tools and runpodctl have no such constraint.
 
 The payload size is chosen from an iperf3 probe so each transfer runs ~20s
@@ -30,6 +34,7 @@ import sys
 import time
 from pathlib import Path
 
+from _util import BenchFailure, assert_completed, median_mibps, within_factor
 from harness import Fleet, Pod
 
 REPO = Path(__file__).resolve().parent.parent
@@ -38,9 +43,15 @@ SCRATCH = Path(os.environ.get("BENCH_SCRATCH", "/tmp/flux-local-bench"))
 CERT = "/root/flux-cert.pem"
 KEY = "/root/flux-key.pem"
 SSHKEY = "/root/.ssh/bench_id"  # not used locally; local uses Fleet.key_path
-# ssh(22), flux-direct(7000/udp), signaling(8080), TURN(3478/udp), http+runpodctl(9009), iperf(5201)
-PORTS_LOCAL = "22/tcp,7000/udp,8080/tcp,3478/udp,9009/tcp,5201/tcp"
-FLUX_ENV = "QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true RUNPOD_API_KEY=x"
+FLUX_CONNS = int(os.environ.get("BENCH_CONNS", "4"))
+BASE_UDP = 7000
+RELAY_PORT = 8081  # `flux relay --listen :8081` on the pod (tcp)
+# ssh(22), flux-direct(7000..7000+N-1/udp), signaling(8080), relay(8081), TURN(3478/udp),
+# http+runpodctl(9009), iperf(5201)
+PORTS_LOCAL = ",".join(["22/tcp"] + [f"{BASE_UDP + i}/udp" for i in range(FLUX_CONNS)]
+                       + ["8080/tcp", f"{RELAY_PORT}/tcp", "3478/udp", "9009/tcp", "5201/tcp"])
+FLUX_ENV = ("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING=true RUNPOD_API_KEY=x "
+            f"FLUX_UDP_BATCH={os.environ.get('BENCH_UDP_BATCH', '1')}")
 if os.environ.get("BENCH_DISABLE_GSO", "1") == "1":  # cross-internet public UDP: GSO off by default
     FLUX_ENV += " QUIC_GO_DISABLE_GSO=true"
 CODE_RE = re.compile(r"code is:\s*([0-9a-z-]+)", re.IGNORECASE)
@@ -147,6 +158,25 @@ def up_flux(fleet, pod, src: Path, name: str) -> float:
         _kill(recv)
 
 
+def up_flux_nconn(fleet, pod, src: Path, name: str) -> float:
+    """Direct upload over FLUX_CONNS consecutive UDP ports (same --conns both ends)."""
+    base = pod.pub.get(BASE_UDP, ("", 0))[1]
+    mapped = [pod.pub.get(BASE_UDP + i, ("", 0))[1] for i in range(FLUX_CONNS)]
+    if not base or mapped != list(range(base, base + FLUX_CONNS)):
+        raise RuntimeError(f"public UDP ports not consecutive: {mapped}")
+    recv = fleet.ssh_bg(pod, f"{FLUX_ENV} flux recv /root/dst --direct --listen :{BASE_UDP} "
+                             f"--conns {FLUX_CONNS} --cert {CERT} --key {KEY} "
+                             f">/root/flux_recv.log 2>&1")
+    try:
+        time.sleep(3)
+        t0 = time.monotonic()
+        loc(f"{FLUX_ENV} {FLUX} send {src} --direct --peer {pod.public_ip}:{base} "
+            f"--conns {FLUX_CONNS} --cert {LCERT} --key {LKEY}")
+        return time.monotonic() - t0
+    finally:
+        _kill(recv)
+
+
 def up_scp(fleet, pod, src: Path, name: str) -> float:
     o = ssh_opts(pod, fleet)
     t0 = time.monotonic()
@@ -223,6 +253,48 @@ def down_flux(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
         _kill(signal)
 
 
+def down_flux_relay(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
+    """Relay-first download: pod -> NAT'd Mac, no ICE/TURN, no inbound UDP.
+
+    Pod: `flux signal --dev` (:8080) + `flux relay --dev` (:8081) + `flux send`
+    (dials both over loopback). Mac: `flux recv` dials the pod's mapped public
+    TCP ports with N relay connections. The servers speak plain HTTP, so ws://.
+    """
+    sig_port = pod.pub.get(8080, ("", 0))[1]
+    relay_port = pod.pub.get(RELAY_PORT, ("", 0))[1]
+    if not sig_port or not relay_port:
+        raise RuntimeError("signaling/relay ports not mapped")
+    code = "localrelay"
+    signal = fleet.ssh_bg(pod, f"{FLUX_ENV} flux signal --addr :8080 --dev "
+                               f">/root/flux_signal.log 2>&1")
+    relay = fleet.ssh_bg(pod, f"{FLUX_ENV} flux relay --listen :{RELAY_PORT} --dev "
+                              f">/root/flux_relay.log 2>&1")
+    try:
+        time.sleep(3)
+        send = fleet.ssh_bg(pod, f"{FLUX_ENV} flux send {podsrc} --code {code} "
+                                 f"--signal ws://127.0.0.1:8080/ws "
+                                 f"--relay-url ws://127.0.0.1:{RELAY_PORT} --conns {FLUX_CONNS} "
+                                 f">/root/flux_send.log 2>&1")
+        try:
+            time.sleep(1)
+            t0 = time.monotonic()
+            try:
+                loc(f"{FLUX_ENV} {FLUX} recv {dst} --code {code} "
+                    f"--signal ws://{pod.public_ip}:{sig_port}/ws "
+                    f"--relay-url ws://{pod.public_ip}:{relay_port} --conns {FLUX_CONNS}",
+                    timeout=300)
+            except Exception as e:
+                slog = fleet.ssh(pod, "tail -3 /root/flux_send.log /root/flux_relay.log",
+                                 check=False).stdout.strip()
+                raise RuntimeError(f"{e} | pod: {slog[:200]}")
+            return time.monotonic() - t0
+        finally:
+            _kill(send)
+    finally:
+        _kill(relay)
+        _kill(signal)
+
+
 def down_http(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
     srv = fleet.ssh_bg(pod, "httpntcp serve /root/src --listen :9009")
     try:
@@ -282,8 +354,8 @@ def _await_code(read_log, tries: int = 60) -> str:
     raise RuntimeError("runpodctl: never printed a transfer code")
 
 
-UP = {"flux": up_flux, "scp": up_scp, "rsync": up_rsync, "rclone": up_rclone, "runpodctl": up_runpodctl}
-DOWN = {"flux": down_flux, "http-ntcp": down_http, "scp": down_scp, "rsync": down_rsync,
+UP = {"flux": up_flux, "flux-nconn": up_flux_nconn, "scp": up_scp, "rsync": up_rsync, "rclone": up_rclone, "runpodctl": up_runpodctl}
+DOWN = {"flux": down_flux, "flux-relay": down_flux_relay, "http-ntcp": down_http, "scp": down_scp, "rsync": down_rsync,
         "rclone": down_rclone, "runpodctl": down_runpodctl}
 
 
@@ -303,8 +375,8 @@ def main() -> int:
     LCERT, LKEY = RESULTS / "bench-cert.pem", RESULTS / "bench-key.pem"
     subprocess.run([FLUX, "keygen", str(LCERT), str(LKEY)], check=True, stderr=subprocess.DEVNULL)
 
-    up_tools = ["flux", "scp", "rsync", "rclone", "runpodctl"]
-    down_tools = ["flux", "http-ntcp", "scp", "rsync", "rclone", "runpodctl"]
+    up_tools = ["flux", "flux-nconn", "scp", "rsync", "rclone", "runpodctl"]
+    down_tools = ["flux-relay", "flux", "http-ntcp", "scp", "rsync", "rclone", "runpodctl"]
     if os.environ.get("BENCH_UP_TOOLS"):
         up_tools = os.environ["BENCH_UP_TOOLS"].split(",")
     if os.environ.get("BENCH_DOWN_TOOLS"):
@@ -331,6 +403,7 @@ def main() -> int:
               f"sig:{pod.pub.get(8080,('',0))[1]} turn:{pod.pub.get(3478,('',0))[1]} "
               f"http:{pod.croc_port} ({pod.dc})", flush=True)
         meta = {"pod_dc": pod.dc, "instance": os.environ.get("BENCH_INSTANCE", "cpu3c-2-4"),
+                "flux_conns": FLUX_CONNS, "udp_batch": os.environ.get("BENCH_UDP_BATCH", "1"),
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         setup_pod(fleet, pod, flux_linux, http_linux, LCERT, LKEY)
 
@@ -404,6 +477,26 @@ def summarize(out: dict) -> None:
     print("\n== median throughput (MiB/s, verified) ==")
     for (d, tool), vals in sorted(rows.items()):
         print(f"  {d:4} {tool:10} {statistics.median(vals):8.1f}  (n={len(vals)})")
+    gate(out)
+
+
+def gate(out: dict) -> None:
+    """Report (never raises) the acceptance assertions."""
+    relay = [r for r in out["results"] if r["dir"] == "down" and r["tool"] == "flux-relay"]
+    if not relay:
+        return
+    try:
+        for r in relay:
+            assert_completed(r)
+        print("  GATE down flux-relay completes (was a 150s hang): PASS")
+    except BenchFailure as e:
+        print(f"  GATE down flux-relay completes: FAIL ({e})")
+    base = median_mibps([r for r in out["results"]
+                         if r["dir"] == "down" and r["tool"] == "http-ntcp"])
+    got = median_mibps(relay)
+    if base and got:
+        print(f"  GATE down flux-relay within 2x of http-ntcp: "
+              f"{'PASS' if within_factor(got, base, 2.0) else 'FAIL'} ({got:.1f} vs {base:.1f} MiB/s)")
 
 
 if __name__ == "__main__":

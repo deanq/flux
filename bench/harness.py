@@ -73,7 +73,8 @@ class Fleet:
         self.pods.append(p)
         return p
 
-    def create_pair(self, prefix: str, want_cross_dc: bool) -> tuple[Pod, Pod]:
+    def create_pair(self, prefix: str, want_cross_dc: bool,
+                    ports: str | None = None) -> tuple[Pod, Pod]:
         """Place two pods, preferring different DCs for a WAN comparison."""
         placed: list[Pod] = []
         roles = ["recv", "send"]
@@ -84,7 +85,7 @@ class Fleet:
                 if want_cross_dc and placed and dc in used_dcs:
                     continue
                 try:
-                    p = self.create(f"{prefix}-{role}", dc)
+                    p = self.create(f"{prefix}-{role}", dc, ports=ports)
                     placed.append(p)
                     used_dcs.append(dc)
                     break
