@@ -89,6 +89,9 @@ func (m *multiConn) startFanIn(ctx context.Context) {
 	})
 }
 
+// acceptLoop forwards streams from one connection. Known behavior (fail-fast):
+// a non-ctx AcceptUniStream error on ANY single connection is delivered on
+// m.in and ends acceptance for the whole transfer; resume covers the restart.
 func (m *multiConn) acceptLoop(ctx context.Context, p recvConn) {
 	for {
 		rc, err := p.acceptData(ctx)

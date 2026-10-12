@@ -1,5 +1,5 @@
 # Flux build artifacts
-flux
+/flux
 *.test
 .superpowers/
 bench/.env

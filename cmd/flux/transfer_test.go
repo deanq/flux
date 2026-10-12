@@ -138,3 +138,22 @@ func TestSplitPeers(t *testing.T) {
 		t.Fatal("want error for empty list")
 	}
 }
+
+func TestMaxStreamsPerConnScalesByConns(t *testing.T) {
+	t.Setenv("FLUX_CONNS", "")
+	cases := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"unset", []string{"--direct"}, 0},
+		{"explicit conns", []string{"--direct", "--max-streams-per-conn", "4", "--conns", "3"}, 12},
+		{"direct default 1 conn", []string{"--direct", "--max-streams-per-conn", "4"}, 4},
+		{"relay default 4 conns", []string{"--relay-url", "wss://r/relay", "--max-streams-per-conn", "2"}, 8},
+	}
+	for _, c := range cases {
+		if got := parseTF(t, c.args...).totalStreams(); got != c.want {
+			t.Errorf("%s: totalStreams=%d, want %d", c.name, got, c.want)
+		}
+	}
+}

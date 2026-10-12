@@ -62,7 +62,7 @@ func bindTransferFlags(fs *flag.FlagSet) *transferFlags {
 	fs.StringVar(&tf.relayURL, "relay-url", envOr("FLUX_RELAY_URL", ""), "relay WebSocket URL; when set, tried before ICE")
 	fs.IntVar(&tf.conns, "conns", envConns(), "parallel QUIC connections (env FLUX_CONNS); 0 = auto: 1 with --direct, 4 via relay. --direct uses N consecutive ports from --peer/--listen, so both peers must pass the same --conns")
 	fs.IntVar(&tf.udpBufferBytes, "udp-buffer-bytes", defaultUDPBufferBytes, "direct mode: UDP socket read/write buffer size in bytes (0 = OS default)")
-	fs.IntVar(&tf.maxStreams, "max-streams-per-conn", 0, "parallel data streams per connection (0 = library default)")
+	fs.IntVar(&tf.maxStreams, "max-streams-per-conn", 0, "parallel data streams per connection; total workers = this x connections (0 = library default)")
 	return tf
 }
 
@@ -104,10 +104,24 @@ func (tf *transferFlags) effectiveConns() int {
 
 // sessionOptions maps flags to flux.Session options.
 func (tf *transferFlags) sessionOptions() []flux.Option {
-	if tf.maxStreams > 0 {
-		return []flux.Option{flux.WithStreams(tf.maxStreams)}
+	if total := tf.totalStreams(); total > 0 {
+		return []flux.Option{flux.WithStreams(total)}
 	}
 	return nil
+}
+
+// totalStreams converts --max-streams-per-conn into the library's total
+// worker count (the sender runs one pool across all connections). 0 means
+// "library default".
+func (tf *transferFlags) totalStreams() int {
+	if tf.maxStreams <= 0 {
+		return 0
+	}
+	conns := tf.signalingConns()
+	if tf.direct {
+		conns = tf.effectiveConns()
+	}
+	return tf.maxStreams * conns
 }
 
 // signalingConns is the connection count for non-direct mode. Multi-conn
