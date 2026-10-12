@@ -32,6 +32,10 @@ const (
 	sendQueueLen = 256
 	// sessionLimit bounds one relay session's lifetime.
 	sessionLimit = 2 * time.Hour
+	// pingInterval/pingTimeout detect a dead or flapped transport in seconds
+	// instead of waiting for TCP keepalive.
+	pingInterval = 10 * time.Second
+	pingTimeout  = 5 * time.Second
 )
 
 // Server pairs same-account peers into code-keyed rooms and forwards frames.
@@ -106,9 +110,22 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go func() {
-		for b := range self.send {
-			if err := conn.Write(ctx, websocket.MessageBinary, b); err != nil {
-				return
+		defer cancel() // writer failure or dead peer ends the session
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case b, ok := <-self.send:
+				if !ok {
+					return
+				}
+				if err := conn.Write(ctx, websocket.MessageBinary, b); err != nil {
+					return
+				}
+			case <-ticker.C:
+				if err := ping(conn); err != nil {
+					return
+				}
 			}
 		}
 	}()
@@ -199,4 +216,13 @@ func (p *peer) close() {
 
 func writeControl(ctx context.Context, conn *websocket.Conn, msg string) {
 	_ = conn.Write(ctx, websocket.MessageText, []byte(msg))
+}
+
+// ping sends a keepalive ping and waits for the pong. The timeout context is
+// scoped to Ping only; a failed ping means the transport is dead and the
+// caller closes the session.
+func ping(conn *websocket.Conn) error {
+	ctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
+	defer cancel()
+	return conn.Ping(ctx)
 }

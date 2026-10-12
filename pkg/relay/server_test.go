@@ -118,3 +118,40 @@ func TestRelayClientAuthFailure(t *testing.T) {
 		t.Fatal("Dial with an invalid API key must return an actionable error, not a usable client")
 	}
 }
+
+func TestRelayDoesNotPairAcrossAccounts(t *testing.T) {
+	url := startRelay(t, map[string]string{"k1": "acctA", "k2": "acctB"})
+	a, err := Dial(context.Background(), url, "k1", "same-code", signalproto.RoleSender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Dial(context.Background(), url, "k2", "same-code", signalproto.RoleReceiver)
+	if err != nil {
+		t.Fatalf("different account should get its own room, not an error: %v", err)
+	}
+	defer b.Close()
+
+	if _, err := a.Path(1).WriteTo([]byte("secret"), nil); err != nil {
+		t.Fatal(err)
+	}
+	pb := b.Path(1)
+	pb.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+	buf := make([]byte, 64)
+	if n, _, err := pb.ReadFrom(buf); err == nil {
+		t.Fatalf("cross-account peer received %q", buf[:n])
+	}
+}
+
+func TestRelayRoleAlreadyTaken(t *testing.T) {
+	url := startRelay(t, map[string]string{"k1": "acct", "k2": "acct"})
+	a, err := Dial(context.Background(), url, "k1", "room", signalproto.RoleSender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if b, err := Dial(context.Background(), url, "k2", "room", signalproto.RoleSender); err == nil {
+		b.Close()
+		t.Fatal("second sender in the same room must be rejected")
+	}
+}

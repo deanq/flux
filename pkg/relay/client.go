@@ -25,6 +25,7 @@ const (
 // Client is one relay WebSocket shared by every Path.
 type Client struct {
 	conn *websocket.Conn
+	send chan []byte // outbound frames; owned by writeLoop
 
 	mu     sync.Mutex
 	paths  map[uint16]*relayPath
@@ -63,8 +64,9 @@ func Dial(ctx context.Context, relayURL, apiKey, code string, role signalproto.R
 		return nil, fmt.Errorf("relay: join rejected: %s", reason)
 	}
 
-	c := &Client{conn: conn, paths: map[uint16]*relayPath{}, done: make(chan struct{})}
+	c := &Client{conn: conn, paths: map[uint16]*relayPath{}, done: make(chan struct{}), send: make(chan []byte, sendQueueLen)}
 	go c.readPump()
+	go c.writeLoop()
 	return c, nil
 }
 
@@ -100,6 +102,30 @@ func (c *Client) Close() error {
 	close(c.done)
 	c.mu.Unlock()
 	return c.conn.Close(websocket.StatusNormalClosure, "")
+}
+
+// writeLoop is the only goroutine that writes to the WebSocket, so a stuck
+// write can never block WriteTo callers. Any write/ping error closes the
+// Client. No per-write context timeout: canceling a Read/Write ctx makes
+// coder/websocket close the whole conn.
+func (c *Client) writeLoop() {
+	defer func() { _ = c.Close() }()
+	ticker := time.NewTicker(pingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case frame := <-c.send:
+			if err := c.conn.Write(context.Background(), websocket.MessageBinary, frame); err != nil {
+				return
+			}
+		case <-ticker.C:
+			if err := ping(c.conn); err != nil {
+				return
+			}
+		case <-c.done:
+			return
+		}
+	}
 }
 
 func (c *Client) readPump() {
@@ -152,25 +178,34 @@ func (p *relayPath) ReadFrom(b []byte) (int, net.Addr, error) {
 		p.mu.Unlock()
 
 		var timer <-chan time.Time
+		var t *time.Timer
 		if !deadline.IsZero() {
 			d := time.Until(deadline)
 			if d <= 0 {
 				return 0, nil, timeoutError{}
 			}
-			t := time.NewTimer(d)
-			defer t.Stop()
+			t = time.NewTimer(d)
 			timer = t.C
 		}
 
 		select {
 		case pkt := <-p.in:
+			stopTimer(t)
 			return copy(b, pkt), dummyAddr{}, nil
 		case <-timer:
 			return 0, nil, timeoutError{}
 		case <-wake: // deadline changed; re-evaluate
+			stopTimer(t)
 		case <-p.client.done:
+			stopTimer(t)
 			return 0, nil, errClosed
 		}
+	}
+}
+
+func stopTimer(t *time.Timer) {
+	if t != nil {
+		t.Stop()
 	}
 }
 
@@ -186,8 +221,10 @@ func (p *relayPath) WriteTo(b []byte, _ net.Addr) (int, error) {
 	frame := make([]byte, connIDLen+len(b))
 	binary.BigEndian.PutUint16(frame, p.id)
 	copy(frame[connIDLen:], b)
-	if err := p.client.conn.Write(context.Background(), websocket.MessageBinary, frame); err != nil {
-		return 0, fmt.Errorf("relay: write: %w", err)
+	// Non-blocking, UDP-like: a full queue drops the datagram (QUIC retransmits).
+	select {
+	case p.client.send <- frame:
+	default:
 	}
 	return len(b), nil
 }
@@ -198,8 +235,8 @@ func (p *relayPath) LocalAddr() net.Addr { return dummyAddr{} }
 
 func (p *relayPath) SetDeadline(t time.Time) error { return p.SetReadDeadline(t) }
 
-// SetWriteDeadline is accepted and ignored: writes are non-blocking drops on
-// the server side and bounded by the WebSocket.
+// SetWriteDeadline is accepted and ignored: WriteTo never blocks (it enqueues
+// or drops), so there is nothing to bound.
 func (p *relayPath) SetWriteDeadline(time.Time) error { return nil }
 
 func (p *relayPath) SetReadDeadline(t time.Time) error {
