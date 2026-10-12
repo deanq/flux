@@ -60,7 +60,7 @@ RELAY_PORT = 8081
 # ssh, N flux UDP ports (container side consecutive), http, iperf, signal, relay
 PORTS_XORB = ",".join(["22/tcp"] + [f"{BASE_UDP + i}/udp" for i in range(FLUX_CONNS)]
                       + ["9009/tcp", "5201/tcp", "8080/tcp", f"{RELAY_PORT}/tcp"])
-if os.environ.get("BENCH_DISABLE_GSO") == "1":
+if os.environ.get("BENCH_DISABLE_GSO", "1") == "1":  # cross-internet public UDP: GSO off by default
     FLUX_ENV += " QUIC_GO_DISABLE_GSO=true"
 
 
