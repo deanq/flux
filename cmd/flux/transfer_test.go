@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"os"
 	"testing"
@@ -40,7 +41,7 @@ func TestTransferFlagsDefaultsAndEnv(t *testing.T) {
 	t.Setenv("FLUX_CONNS", "")
 	t.Setenv("FLUX_RELAY_URL", "")
 	tf := parseTF(t)
-	if tf.conns != 4 || tf.relayURL != "" || tf.udpBufferBytes != 8<<20 || tf.maxStreams != 0 {
+	if tf.conns != 0 || tf.relayURL != "" || tf.udpBufferBytes != 8<<20 || tf.maxStreams != 0 {
 		t.Fatalf("defaults: %+v", tf)
 	}
 	t.Setenv("FLUX_CONNS", "3")
@@ -53,7 +54,7 @@ func TestTransferFlagsDefaultsAndEnv(t *testing.T) {
 
 func TestTransferFlagsUDPBufferAndStreams(t *testing.T) {
 	t.Setenv("FLUX_UDP_BUFFER_BYTES", "") // restored on cleanup
-	tf := parseTF(t, "--udp-buffer-bytes", "1048576", "--max-streams-per-conn", "8")
+	tf := parseTF(t, "--udp-buffer-bytes", "1048576", "--max-streams-per-conn", "8", "--direct")
 	if tf.udpBufferBytes != 1048576 || tf.maxStreams != 8 {
 		t.Fatalf("udp=%d streams=%d", tf.udpBufferBytes, tf.maxStreams)
 	}
@@ -75,5 +76,55 @@ func TestSignalingConnsNeedsRelay(t *testing.T) {
 	}
 	if n := parseTF(t, "--conns", "6", "--relay-url", "wss://r").signalingConns(); n != 6 {
 		t.Fatalf("relay: conns=%d, want 6", n)
+	}
+}
+
+func TestEffectiveConns(t *testing.T) {
+	t.Setenv("FLUX_CONNS", "")
+	cases := []struct {
+		args []string
+		want int
+	}{
+		{nil, 4},
+		{[]string{"--direct"}, 1},
+		{[]string{"--conns", "6"}, 6},
+		{[]string{"--direct", "--conns", "3"}, 3},
+		{[]string{"--conns", "-2"}, 4},
+	}
+	for _, c := range cases {
+		if got := parseTF(t, c.args...).effectiveConns(); got != c.want {
+			t.Errorf("%v: got %d want %d", c.args, got, c.want)
+		}
+	}
+	t.Setenv("FLUX_CONNS", "5")
+	if got := parseTF(t, "--direct").effectiveConns(); got != 5 {
+		t.Errorf("env explicit: got %d want 5", got)
+	}
+	t.Setenv("FLUX_CONNS", "abc")
+	if got := parseTF(t).effectiveConns(); got != 4 {
+		t.Errorf("bad env: got %d want 4", got)
+	}
+}
+
+func TestNonRelayDefaultIsSingleConn(t *testing.T) {
+	t.Setenv("FLUX_CONNS", "")
+	if n := parseTF(t, "--code", "x").signalingConns(); n != 1 {
+		t.Fatalf("conns=%d, want 1", n)
+	}
+}
+
+func TestUDPBufferAppliedBothRoles(t *testing.T) {
+	for _, role := range []string{"sender", "receiver"} {
+		t.Setenv("FLUX_UDP_BUFFER_BYTES", "")
+		tf := parseTF(t, "--direct", "--udp-buffer-bytes", "123456")
+		// Both fail early (no cert) but must set the env first.
+		if role == "sender" {
+			tf.senderConn(context.Background())
+		} else {
+			tf.receiverConn(context.Background())
+		}
+		if got := os.Getenv("FLUX_UDP_BUFFER_BYTES"); got != "123456" {
+			t.Errorf("%s: FLUX_UDP_BUFFER_BYTES=%q", role, got)
+		}
 	}
 }

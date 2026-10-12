@@ -60,23 +60,46 @@ func bindTransferFlags(fs *flag.FlagSet) *transferFlags {
 	fs.StringVar(&tf.certFile, "cert", "", "direct mode: shared certificate PEM (from `flux keygen`)")
 	fs.StringVar(&tf.keyFile, "key", "", "direct mode: shared key PEM (from `flux keygen`)")
 	fs.StringVar(&tf.relayURL, "relay-url", envOr("FLUX_RELAY_URL", ""), "relay WebSocket URL; when set, tried before ICE")
-	fs.IntVar(&tf.conns, "conns", envInt("FLUX_CONNS", defaultConns), "parallel QUIC connections to stripe across")
+	fs.IntVar(&tf.conns, "conns", envConns(), "parallel QUIC connections (env FLUX_CONNS); 0 = auto: 1 with --direct, 4 via relay. --direct uses N consecutive ports from --peer/--listen, so both peers must pass the same --conns")
 	fs.IntVar(&tf.udpBufferBytes, "udp-buffer-bytes", defaultUDPBufferBytes, "direct mode: UDP socket read/write buffer size in bytes (0 = OS default)")
 	fs.IntVar(&tf.maxStreams, "max-streams-per-conn", 0, "parallel data streams per connection (0 = library default)")
 	return tf
 }
 
 const (
-	defaultConns          = 4
+	defaultRelayConns     = 4
 	defaultUDPBufferBytes = 8 << 20 // matches Thruflux
 )
 
-// envInt reads a positive integer from key, falling back to def.
-func envInt(key string, def int) int {
-	if n, err := strconv.Atoi(os.Getenv(key)); err == nil && n > 0 {
-		return n
+// envConns reads FLUX_CONNS; 0 (auto) when unset. A malformed or non-positive
+// value is reported and ignored.
+func envConns() int {
+	v := os.Getenv("FLUX_CONNS")
+	if v == "" {
+		return 0
 	}
-	return def
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		fmt.Fprintf(os.Stderr, "flux: warning: ignoring invalid FLUX_CONNS=%q (want a positive integer); using auto\n", v)
+		return 0
+	}
+	return n
+}
+
+// effectiveConns resolves --conns: an explicit value wins; otherwise 1 for
+// --direct (one UDP port) and defaultRelayConns for relay/signaling.
+func (tf *transferFlags) effectiveConns() int {
+	if tf.conns > 0 {
+		return tf.conns
+	}
+	if tf.conns < 0 {
+		fmt.Fprintf(os.Stderr, "flux: warning: ignoring invalid --conns=%d (want a positive integer); using auto\n", tf.conns)
+		tf.conns = 0
+	}
+	if tf.direct {
+		return 1
+	}
+	return defaultRelayConns
 }
 
 // sessionOptions maps flags to flux.Session options.
@@ -93,7 +116,7 @@ func (tf *transferFlags) signalingConns() int {
 	if tf.relayURL == "" {
 		return 1
 	}
-	return tf.conns
+	return tf.effectiveConns()
 }
 
 // applyUDPBuffer hands --udp-buffer-bytes to pkg/connect, whose direct-mode
@@ -124,7 +147,7 @@ func (tf *transferFlags) config(role signalproto.Role) (connect.Config, error) {
 		STUN:      tf.stun,
 		TURN:      turns,
 		RelayURL:  tf.relayURL,
-		Conns:     tf.conns,
+		Conns:     tf.signalingConns(),
 	}, nil
 }
 
@@ -140,6 +163,7 @@ func (tf *transferFlags) loadCert() (sharedCert, error) {
 }
 
 func (tf *transferFlags) senderConn(ctx context.Context) ([]*quic.Conn, error) {
+	tf.applyUDPBuffer() // before any socket is created
 	if tf.direct {
 		if tf.peer == "" {
 			return nil, fmt.Errorf("--peer HOST:PORT is required in --direct mode")
@@ -149,7 +173,7 @@ func (tf *transferFlags) senderConn(ctx context.Context) ([]*quic.Conn, error) {
 			return nil, err
 		}
 		fmt.Fprintf(os.Stderr, "flux: direct dial %s…\n", tf.peer)
-		return connect.DialDirectMulti(ctx, tf.peer, sc.cert, sc.fp, tf.conns)
+		return connect.DialDirectMulti(ctx, tf.peer, sc.cert, sc.fp, tf.effectiveConns())
 	}
 	cfg, err := tf.config(signalproto.RoleSender)
 	if err != nil {
@@ -160,14 +184,14 @@ func (tf *transferFlags) senderConn(ctx context.Context) ([]*quic.Conn, error) {
 }
 
 func (tf *transferFlags) receiverConn(ctx context.Context) ([]*quic.Conn, error) {
+	tf.applyUDPBuffer() // before any socket is created
 	if tf.direct {
 		sc, err := tf.loadCert()
 		if err != nil {
 			return nil, err
 		}
-		tf.applyUDPBuffer()
 		fmt.Fprintf(os.Stderr, "flux: direct listen %s…\n", tf.listen)
-		return connect.ListenDirectMulti(ctx, tf.listen, sc.cert, sc.fp, tf.conns)
+		return connect.ListenDirectMulti(ctx, tf.listen, sc.cert, sc.fp, tf.effectiveConns())
 	}
 	cfg, err := tf.config(signalproto.RoleReceiver)
 	if err != nil {
