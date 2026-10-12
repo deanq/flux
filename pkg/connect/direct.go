@@ -104,17 +104,75 @@ func directQUICConfig() *quic.Config {
 // DialDirect connects as the QUIC client to addr (host:port), authenticating the
 // peer against peerFP and presenting cert.
 func DialDirect(ctx context.Context, addr string, cert tls.Certificate, peerFP string) (*quic.Conn, error) {
-	conn, err := quic.DialAddr(ctx, addr, clientTLS(cert, peerFP), directQUICConfig())
+	raddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("connect: direct dial %s: %w", addr, err)
 	}
+	udp, err := net.ListenUDP(udpNetwork(raddr), &net.UDPAddr{})
+	if err != nil {
+		return nil, fmt.Errorf("connect: direct dial %s: %w", addr, err)
+	}
+	tr := &quic.Transport{Conn: newBatchConn(udp, udpBatchSize())}
+	conn, err := tr.Dial(ctx, raddr, clientTLS(cert, peerFP), directQUICConfig())
+	if err != nil {
+		tr.Close()
+		udp.Close()
+		return nil, fmt.Errorf("connect: direct dial %s: %w", addr, err)
+	}
+	// The transport does not own the socket it was handed; release both with the conn.
+	go func() { <-conn.Context().Done(); tr.Close(); udp.Close() }()
 	return conn, nil
+}
+
+// udpNetwork picks "udp4" for IPv4 addresses so the socket is IPv4-only (which
+// the batched datapath requires); otherwise the dual-stack "udp".
+func udpNetwork(a *net.UDPAddr) string {
+	if a.IP != nil && a.IP.To4() != nil {
+		return "udp4"
+	}
+	return "udp"
+}
+
+// directListener is a quic.Listener plus the transport and UDP socket it runs on.
+type directListener struct {
+	*quic.Listener
+	tr  *quic.Transport
+	udp *net.UDPConn
+}
+
+// Close closes the listener, its transport, and its UDP socket.
+func (l *directListener) Close() error {
+	err := l.Listener.Close()
+	l.tr.Close()
+	l.udp.Close()
+	return err
+}
+
+// listenDirectUDP binds udpAddr and starts a QUIC listener over a (possibly
+// batched) UDP conn.
+func listenDirectUDP(udpAddr string, cert tls.Certificate, peerFP string) (*directListener, error) {
+	laddr, err := net.ResolveUDPAddr("udp", udpAddr)
+	if err != nil {
+		return nil, err
+	}
+	udp, err := net.ListenUDP(udpNetwork(laddr), laddr)
+	if err != nil {
+		return nil, err
+	}
+	tr := &quic.Transport{Conn: newBatchConn(udp, udpBatchSize())}
+	ln, err := tr.Listen(serverTLS(cert, peerFP), directQUICConfig())
+	if err != nil {
+		tr.Close()
+		udp.Close()
+		return nil, err
+	}
+	return &directListener{Listener: ln, tr: tr, udp: udp}, nil
 }
 
 // ListenDirect listens on udpAddr (host:port) and accepts a single QUIC
 // connection, pinning the client to peerFP and presenting cert.
 func ListenDirect(ctx context.Context, udpAddr string, cert tls.Certificate, peerFP string) (*quic.Conn, error) {
-	ln, err := quic.ListenAddr(udpAddr, serverTLS(cert, peerFP), directQUICConfig())
+	ln, err := listenDirectUDP(udpAddr, cert, peerFP)
 	if err != nil {
 		return nil, fmt.Errorf("connect: direct listen %s: %w", udpAddr, err)
 	}
@@ -194,7 +252,7 @@ func ListenDirectMulti(ctx context.Context, udpAddr string, cert tls.Certificate
 
 	// Bind every listener up front so all ports are ready before the dialer
 	// starts connecting (avoids an accept/dial ordering race across ports).
-	lns := make([]*quic.Listener, n)
+	lns := make([]*directListener, n)
 	closeLns := func() {
 		for _, ln := range lns {
 			if ln != nil {
@@ -203,7 +261,7 @@ func ListenDirectMulti(ctx context.Context, udpAddr string, cert tls.Certificate
 		}
 	}
 	for i, a := range addrs {
-		ln, lerr := quic.ListenAddr(a, serverTLS(cert, peerFP), directQUICConfig())
+		ln, lerr := listenDirectUDP(a, cert, peerFP)
 		if lerr != nil {
 			closeLns()
 			return nil, fmt.Errorf("connect: direct listen %s: %w", a, lerr)
@@ -238,7 +296,7 @@ func ListenDirectMulti(ctx context.Context, udpAddr string, cert tls.Certificate
 	// A listener owns its UDP socket, so close it only after its conn ends.
 	for i, c := range conns {
 		ln := lns[i]
-		go func(c *quic.Conn, ln *quic.Listener) {
+		go func(c *quic.Conn, ln *directListener) {
 			<-c.Context().Done()
 			ln.Close()
 		}(c, ln)
