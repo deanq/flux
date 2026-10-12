@@ -97,6 +97,19 @@ func envMB(key string, def uint64) uint64 {
 	return def
 }
 
+// applyUDPBuffers sizes the socket's kernel read/write buffers from
+// FLUX_UDP_BUFFER_BYTES (set by the CLI's --udp-buffer-bytes). Unset or invalid
+// leaves the OS default. Best-effort: the kernel may clamp the request
+// (e.g. net.core.rmem_max), which is not an error.
+func applyUDPBuffers(udp *net.UDPConn) {
+	n, err := strconv.Atoi(os.Getenv("FLUX_UDP_BUFFER_BYTES"))
+	if err != nil || n <= 0 {
+		return
+	}
+	_ = udp.SetReadBuffer(n)
+	_ = udp.SetWriteBuffer(n)
+}
+
 func directQUICConfig() *quic.Config {
 	return quicConfig()
 }
@@ -112,6 +125,7 @@ func DialDirect(ctx context.Context, addr string, cert tls.Certificate, peerFP s
 	if err != nil {
 		return nil, fmt.Errorf("connect: direct dial %s: %w", addr, err)
 	}
+	applyUDPBuffers(udp)
 	tr := &quic.Transport{Conn: newBatchConn(udp, udpBatchSize())}
 	conn, err := tr.Dial(ctx, raddr, clientTLS(cert, peerFP), directQUICConfig())
 	if err != nil {
@@ -159,6 +173,7 @@ func listenDirectUDP(udpAddr string, cert tls.Certificate, peerFP string) (*dire
 	if err != nil {
 		return nil, err
 	}
+	applyUDPBuffers(udp)
 	tr := &quic.Transport{Conn: newBatchConn(udp, udpBatchSize())}
 	ln, err := tr.Listen(serverTLS(cert, peerFP), directQUICConfig())
 	if err != nil {

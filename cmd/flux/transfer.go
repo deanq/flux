@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +40,12 @@ type transferFlags struct {
 	peer     string
 	certFile string
 	keyFile  string
+
+	// Multi-connection transport.
+	relayURL       string
+	conns          int
+	udpBufferBytes int
+	maxStreams     int
 }
 
 func bindTransferFlags(fs *flag.FlagSet) *transferFlags {
@@ -52,7 +59,49 @@ func bindTransferFlags(fs *flag.FlagSet) *transferFlags {
 	fs.StringVar(&tf.peer, "peer", "", "direct send: peer HOST:PORT to dial")
 	fs.StringVar(&tf.certFile, "cert", "", "direct mode: shared certificate PEM (from `flux keygen`)")
 	fs.StringVar(&tf.keyFile, "key", "", "direct mode: shared key PEM (from `flux keygen`)")
+	fs.StringVar(&tf.relayURL, "relay-url", envOr("FLUX_RELAY_URL", ""), "relay WebSocket URL; when set, tried before ICE")
+	fs.IntVar(&tf.conns, "conns", envInt("FLUX_CONNS", defaultConns), "parallel QUIC connections to stripe across")
+	fs.IntVar(&tf.udpBufferBytes, "udp-buffer-bytes", defaultUDPBufferBytes, "direct mode: UDP socket read/write buffer size in bytes (0 = OS default)")
+	fs.IntVar(&tf.maxStreams, "max-streams-per-conn", 0, "parallel data streams per connection (0 = library default)")
 	return tf
+}
+
+const (
+	defaultConns          = 4
+	defaultUDPBufferBytes = 8 << 20 // matches Thruflux
+)
+
+// envInt reads a positive integer from key, falling back to def.
+func envInt(key string, def int) int {
+	if n, err := strconv.Atoi(os.Getenv(key)); err == nil && n > 0 {
+		return n
+	}
+	return def
+}
+
+// sessionOptions maps flags to flux.Session options.
+func (tf *transferFlags) sessionOptions() []flux.Option {
+	if tf.maxStreams > 0 {
+		return []flux.Option{flux.WithStreams(tf.maxStreams)}
+	}
+	return nil
+}
+
+// signalingConns is the connection count for non-direct mode. Multi-conn
+// striping rides the relay, so without --relay-url we use the single ICE conn.
+func (tf *transferFlags) signalingConns() int {
+	if tf.relayURL == "" {
+		return 1
+	}
+	return tf.conns
+}
+
+// applyUDPBuffer hands --udp-buffer-bytes to pkg/connect, whose direct-mode
+// socket creation reads FLUX_UDP_BUFFER_BYTES. Must run before dialing.
+func (tf *transferFlags) applyUDPBuffer() {
+	if tf.udpBufferBytes > 0 {
+		os.Setenv("FLUX_UDP_BUFFER_BYTES", strconv.Itoa(tf.udpBufferBytes))
+	}
 }
 
 func (tf *transferFlags) config(role signalproto.Role) (connect.Config, error) {
@@ -74,6 +123,8 @@ func (tf *transferFlags) config(role signalproto.Role) (connect.Config, error) {
 		Role:      role,
 		STUN:      tf.stun,
 		TURN:      turns,
+		RelayURL:  tf.relayURL,
+		Conns:     tf.conns,
 	}, nil
 }
 
@@ -88,7 +139,7 @@ func (tf *transferFlags) loadCert() (sharedCert, error) {
 	return sharedCert{cert: cert, fp: fp}, nil
 }
 
-func (tf *transferFlags) senderConn(ctx context.Context) (*quic.Conn, error) {
+func (tf *transferFlags) senderConn(ctx context.Context) ([]*quic.Conn, error) {
 	if tf.direct {
 		if tf.peer == "" {
 			return nil, fmt.Errorf("--peer HOST:PORT is required in --direct mode")
@@ -98,31 +149,32 @@ func (tf *transferFlags) senderConn(ctx context.Context) (*quic.Conn, error) {
 			return nil, err
 		}
 		fmt.Fprintf(os.Stderr, "flux: direct dial %s…\n", tf.peer)
-		return connect.DialDirect(ctx, tf.peer, sc.cert, sc.fp)
+		return connect.DialDirectMulti(ctx, tf.peer, sc.cert, sc.fp, tf.conns)
 	}
 	cfg, err := tf.config(signalproto.RoleSender)
 	if err != nil {
 		return nil, err
 	}
 	fmt.Fprintf(os.Stderr, "flux: connecting (code %q)…\n", cfg.Code)
-	return connect.Connect(ctx, cfg)
+	return connect.ConnectMulti(ctx, cfg, tf.signalingConns())
 }
 
-func (tf *transferFlags) receiverConn(ctx context.Context) (*quic.Conn, error) {
+func (tf *transferFlags) receiverConn(ctx context.Context) ([]*quic.Conn, error) {
 	if tf.direct {
 		sc, err := tf.loadCert()
 		if err != nil {
 			return nil, err
 		}
+		tf.applyUDPBuffer()
 		fmt.Fprintf(os.Stderr, "flux: direct listen %s…\n", tf.listen)
-		return connect.ListenDirect(ctx, tf.listen, sc.cert, sc.fp)
+		return connect.ListenDirectMulti(ctx, tf.listen, sc.cert, sc.fp, tf.conns)
 	}
 	cfg, err := tf.config(signalproto.RoleReceiver)
 	if err != nil {
 		return nil, err
 	}
 	fmt.Fprintf(os.Stderr, "flux: connecting (code %q)…\n", cfg.Code)
-	return connect.Connect(ctx, cfg)
+	return connect.ConnectMulti(ctx, cfg, tf.signalingConns())
 }
 
 func runSend(ctx context.Context, args []string) error {
@@ -141,13 +193,13 @@ func runSend(ctx context.Context, args []string) error {
 		return err
 	}
 
-	conn, err := tf.senderConn(ctx)
+	conns, err := tf.senderConn(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.CloseWithError(0, "bye")
+	defer closeAll(conns)
 
-	sess := flux.NewSession(conn)
+	sess := flux.NewSessionMulti(conns, tf.sessionOptions()...)
 	prog, err := sess.Send(ctx, root, rels)
 	if err != nil {
 		return err
@@ -174,13 +226,13 @@ func runRecv(ctx context.Context, args []string) error {
 		return err
 	}
 
-	conn, err := tf.receiverConn(ctx)
+	conns, err := tf.receiverConn(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.CloseWithError(0, "bye")
+	defer closeAll(conns)
 
-	sess := flux.NewSession(conn)
+	sess := flux.NewSessionMulti(conns, tf.sessionOptions()...)
 	prog, err := sess.Receive(ctx, dest)
 	if err != nil {
 		return err
@@ -191,6 +243,13 @@ func runRecv(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintln(os.Stderr, "flux: done")
 	return nil
+}
+
+// closeAll closes every connection.
+func closeAll(conns []*quic.Conn) {
+	for _, c := range conns {
+		c.CloseWithError(0, "bye")
+	}
 }
 
 // renderProgress draws a single updating progress line until the channel closes.

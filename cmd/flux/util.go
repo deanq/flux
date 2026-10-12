@@ -85,6 +85,10 @@ func reorderArgs(args []string) []string {
 		"-peer": true, "--peer": true,
 		"-cert": true, "--cert": true,
 		"-key": true, "--key": true,
+		"-relay-url": true, "--relay-url": true,
+		"-conns": true, "--conns": true,
+		"-udp-buffer-bytes": true, "--udp-buffer-bytes": true,
+		"-max-streams-per-conn": true, "--max-streams-per-conn": true,
 	}
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
