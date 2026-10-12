@@ -2,12 +2,15 @@ package flux
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
 const maxChunkRetries = 3
@@ -98,10 +101,21 @@ func runSender(ctx context.Context, sc sendConn, root string, paths []string, cf
 	var attemptsMu sync.Mutex
 	attempts := map[workItem]int{}
 
-	var errOnce sync.Once
+	// The first terminal event wins. A graceful (code-0) peer close means the
+	// receiver already has everything and hung up cleanly: that is success, and
+	// the cancellation-induced errors that follow must not turn it into failure.
+	var termMu sync.Mutex
 	var firstErr error
+	terminated := false
 	fail := func(e error) {
-		errOnce.Do(func() { firstErr = e })
+		termMu.Lock()
+		if !terminated {
+			terminated = true
+			if !isGracefulClose(e) {
+				firstErr = e
+			}
+		}
+		termMu.Unlock()
 		cancel()
 		sched.abort()
 	}
@@ -145,7 +159,11 @@ func runSender(ctx context.Context, sc sendConn, root string, paths []string, cf
 				ds = d
 			}
 			if werr := WriteFrame(ds, Frame{FileIndex: item.fileIndex, ChunkIndex: item.chunkIndex, Data: buf}); werr != nil {
-				closeStream() // drop the broken stream; a fresh one opens next loop
+				closeStream()
+				if isGracefulClose(werr) {
+					fail(werr)
+					return
+				} // drop the broken stream; a fresh one opens next loop
 				attemptsMu.Lock()
 				attempts[item]++
 				tooMany := attempts[item] > maxChunkRetries
@@ -185,6 +203,14 @@ type readDeadliner interface {
 	SetReadDeadline(time.Time) error
 }
 
+// isGracefulClose reports whether err is a QUIC application close with code 0,
+// flux's "bye": the peer finished successfully and hung up. Receivers close
+// with a non-zero code on failure, so code 0 is unambiguous.
+func isGracefulClose(err error) bool {
+	var appErr *quic.ApplicationError
+	return errors.As(err, &appErr) && appErr.ErrorCode == 0
+}
+
 func awaitAllDone(ctx context.Context, ctrl io.ReadWriter) error {
 	if d, ok := ctrl.(readDeadliner); ok {
 		stop := make(chan struct{})
@@ -201,6 +227,9 @@ func awaitAllDone(ctx context.Context, ctrl io.ReadWriter) error {
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if isGracefulClose(err) {
+			return nil // receiver finished and closed gracefully
 		}
 		return err
 	}

@@ -242,7 +242,7 @@ func (tf *transferFlags) receiverConn(ctx context.Context) ([]*quic.Conn, error)
 	return connect.ConnectMulti(ctx, cfg, tf.signalingConns())
 }
 
-func runSend(ctx context.Context, args []string) error {
+func runSend(ctx context.Context, args []string) (err error) {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	tf := bindTransferFlags(fs)
 	if err := fs.Parse(reorderArgs(args)); err != nil {
@@ -262,7 +262,7 @@ func runSend(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer closeAll(conns)
+	defer func() { closeAll(conns, err) }()
 
 	sess := flux.NewSessionMulti(conns, tf.sessionOptions()...)
 	prog, err := sess.Send(ctx, root, rels)
@@ -277,7 +277,7 @@ func runSend(ctx context.Context, args []string) error {
 	return nil
 }
 
-func runRecv(ctx context.Context, args []string) error {
+func runRecv(ctx context.Context, args []string) (err error) {
 	fs := flag.NewFlagSet("recv", flag.ContinueOnError)
 	tf := bindTransferFlags(fs)
 	if err := fs.Parse(reorderArgs(args)); err != nil {
@@ -295,7 +295,7 @@ func runRecv(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer closeAll(conns)
+	defer func() { closeAll(conns, err) }()
 
 	sess := flux.NewSessionMulti(conns, tf.sessionOptions()...)
 	prog, err := sess.Receive(ctx, dest)
@@ -310,10 +310,22 @@ func runRecv(ctx context.Context, args []string) error {
 	return nil
 }
 
-// closeAll closes every connection.
-func closeAll(conns []*quic.Conn) {
+// Application close codes. Code 0 means the transfer succeeded; peers treat it
+// as a graceful "done", so it must never be sent on failure.
+const (
+	closeOK     quic.ApplicationErrorCode = 0
+	closeFailed quic.ApplicationErrorCode = 1
+)
+
+// closeAll closes every connection: code 0 "bye" if runErr is nil, else a
+// non-zero code so the peer does not mistake failure for success.
+func closeAll(conns []*quic.Conn, runErr error) {
+	code, reason := closeOK, "bye"
+	if runErr != nil {
+		code, reason = closeFailed, "transfer-failed"
+	}
 	for _, c := range conns {
-		c.CloseWithError(0, "bye")
+		c.CloseWithError(code, reason)
 	}
 }
 
