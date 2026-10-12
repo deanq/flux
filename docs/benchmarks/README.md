@@ -16,6 +16,15 @@ verifies byte-identity, and **always tears the pods down**.
 > architectural (N independent congestion windows vs one). Read that report
 > before considering Flux for that workload.
 >
+> **Relay-first / N-connection study (2026-10-12):** for the outcome of the
+> relay + N-QUIC-connection rebuild, see
+> [`relay-nconn-report.md`](relay-nconn-report.md). Short version: flux-nconn is
+> ~2–2.5× faster and far more reliable than single-conn flux and is the *only*
+> transport that completes the big cross-DC xorb workload (parallel-TCP HTTP and
+> single-conn flux both fail it); flux can now download to a NAT'd box at all;
+> but parallel-TCP HTTP still wins *peak* throughput on a healthy path, and flux
+> is CPU-bound by QUIC crypto on small pods.
+>
 > **Local dev box ↔ pod study:** for "how does Flux compare for moving files
 > between my machine and a pod?", see [`local-report.md`](local-report.md)
 > (`make bench-local`). Short version: upload is uplink-bound (no winner),
