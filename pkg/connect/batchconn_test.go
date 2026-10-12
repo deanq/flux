@@ -61,15 +61,9 @@ func TestBatchConnFallbackRoundTrip(t *testing.T) {
 	roundTripBatch(t, 1)
 }
 
-func TestBatchConnHonorsGSODisableIndependently(t *testing.T) {
-	t.Setenv("QUIC_GO_DISABLE_GSO", "true")
-	if !gsoDisabled() {
-		t.Fatal("QUIC_GO_DISABLE_GSO=true must be observed even with batching active")
-	}
-	roundTripBatch(t, 16)
-
-	t.Setenv("QUIC_GO_DISABLE_GSO", "")
-	if gsoDisabled() {
-		t.Fatal("unset QUIC_GO_DISABLE_GSO must not report disabled")
+func TestBatchConnBatchOneIsRawConn(t *testing.T) {
+	udp := newLoopbackUDP(t)
+	if got := newBatchConn(udp, 1); got != net.PacketConn(udp) {
+		t.Fatalf("batch=1 must return the raw *net.UDPConn, got %T", got)
 	}
 }

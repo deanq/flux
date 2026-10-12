@@ -13,13 +13,15 @@ import (
 )
 
 const (
-	// defaultUDPBatch is the receive batch size used when FLUX_UDP_BATCH is unset.
-	defaultUDPBatch = 8
+	// defaultUDPBatch is used when FLUX_UDP_BATCH is unset. 1 keeps the raw
+	// *net.UDPConn so quic-go uses its native GSO, ECN and recvmmsg.
+	defaultUDPBatch = 1
 	// batchBufSize bounds a single datagram; large enough for jumbo frames.
 	batchBufSize = 9216
 )
 
-// udpBatchSize reads FLUX_UDP_BATCH (<=1 disables batching).
+// udpBatchSize reads FLUX_UDP_BATCH; >=2 opts in to the wrapped batched path
+// (GSO/ECN off), <=1 uses the raw conn.
 func udpBatchSize() int {
 	v := os.Getenv("FLUX_UDP_BATCH")
 	if v == "" {
@@ -30,13 +32,6 @@ func udpBatchSize() int {
 		return defaultUDPBatch
 	}
 	return n
-}
-
-// gsoDisabled reports whether QUIC_GO_DISABLE_GSO asks quic-go to avoid UDP
-// GSO. It is read-only and independent of batching: batching never changes it.
-func gsoDisabled() bool {
-	b, err := strconv.ParseBool(os.Getenv("QUIC_GO_DISABLE_GSO"))
-	return err == nil && b
 }
 
 // batchConn is a net.PacketConn that receives up to a batch of datagrams per
