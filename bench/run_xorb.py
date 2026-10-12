@@ -168,8 +168,9 @@ def run_flux_batch(fleet: Fleet, server: Pod, client: Pod, label: str,
                  timeout=3600, check=False)
         dt = time.monotonic() - t0
         if res.returncode != 0:
-            slog = sh(fleet, server, "tail -2 /root/flux_send.log", check=False).stdout
-            raise RuntimeError(f"flux batch rc={res.returncode}: {slog!r}")
+            slog = sh(fleet, server, "tr '\\r' '\\n' < /root/flux_send.log | tail -6", check=False).stdout
+            rlog = sh(fleet, client, "tr '\\r' '\\n' < /root/flux_recv.log | tail -6", check=False).stdout
+            raise RuntimeError(f"flux batch rc={res.returncode}\n  SEND: {slog.strip()[-280:]}\n  RECV: {rlog.strip()[-280:]}")
         # Common root of the globbed files is /root/model/<label>, so rels are
         # bare basenames — recv writes them directly into dstdir.
         return dt, dstdir
@@ -201,8 +202,9 @@ def run_flux_nconn(fleet: Fleet, server: Pod, client: Pod, label: str,
                                 f">/root/flux_send.log 2>&1", timeout=3600, check=False)
         dt = time.monotonic() - t0
         if res.returncode != 0:
-            slog = sh(fleet, server, "tail -2 /root/flux_send.log", check=False).stdout
-            raise RuntimeError(f"flux nconn rc={res.returncode}: {slog!r}")
+            slog = sh(fleet, server, "tr '\\r' '\\n' < /root/flux_send.log | tail -6", check=False).stdout
+            rlog = sh(fleet, client, "tr '\\r' '\\n' < /root/flux_recv.log | tail -6", check=False).stdout
+            raise RuntimeError(f"flux nconn rc={res.returncode}\n  SEND: {slog.strip()[-280:]}\n  RECV: {rlog.strip()[-280:]}")
         return dt, dstdir
     finally:
         _kill(recv)
@@ -420,8 +422,8 @@ def main() -> int:
                               f"{rec['mibps']:7.1f} MiB/s  ranges={vok}/{nranges} "
                               f"retries={retries} ok={rec['ok']}", flush=True)
                     except Exception as e:
-                        rec |= {"error": str(e)[:200], "ok": False}
-                        print(f"  {mode:11} {label} rep{rep}: ERROR {str(e)[:140]}", flush=True)
+                        rec |= {"error": str(e)[:600], "ok": False}
+                        print(f"  {mode:11} {label} rep{rep}: ERROR\n{str(e)[:600]}", flush=True)
                     results.append(rec)
     finally:
         fleet.terminate_all()
