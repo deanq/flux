@@ -46,7 +46,7 @@ KEY = "/root/flux-key.pem"
 SSHKEY = "/root/.ssh/bench_id"  # not used locally; local uses Fleet.key_path
 FLUX_CONNS = int(os.environ.get("BENCH_CONNS", "4"))
 BASE_UDP = 7000
-RELAY_PORT = 8081  # `flux relay --listen :8081` on the pod (tcp)
+RELAY_PORT = 7100  # `flux relay --listen :7100` on the pod (tcp); 8081 is taken by nginx on the base image
 # ssh(22), flux-direct(7000..7000+N-1/udp), signaling(8080), relay(8081), TURN(3478/udp),
 # http+runpodctl(9009), iperf(5201)
 PORTS_LOCAL = ",".join(["22/tcp"] + [f"{BASE_UDP + i}/udp" for i in range(FLUX_CONNS)]
@@ -287,9 +287,11 @@ def down_flux_relay(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
                     f"--relay-url ws://{pod.public_ip}:{relay_port} --conns {FLUX_CONNS}",
                     timeout=300)
             except Exception as e:
-                slog = fleet.ssh(pod, "tail -3 /root/flux_send.log /root/flux_relay.log",
+                slog = fleet.ssh(pod, "echo '--relay--'; cat /root/flux_relay.log; "
+                                      "echo '--signal--'; cat /root/flux_signal.log; "
+                                      "echo '--send--'; tail -5 /root/flux_send.log",
                                  check=False).stdout.strip()
-                raise RuntimeError(f"{e} | pod: {slog[:200]}")
+                raise RuntimeError(f"{e} | pod logs:\n{slog[:600]}")
             return time.monotonic() - t0
         finally:
             _kill(send)
@@ -422,6 +424,15 @@ def main() -> int:
                 "flux_conns": FLUX_CONNS, "udp_batch": os.environ.get("BENCH_UDP_BATCH", "1"),
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         setup_pod(fleet, pod, flux_linux, http_linux, LCERT, LKEY)
+
+        # --- DIAGNOSTIC: full port map + from-Mac reachability of the TCP ports
+        # the new flux paths need (8080 signal, RELAY_PORT relay, 7000.. udp).
+        print("  pod.pub map:", {k: v[1] for k, v in sorted(pod.pub.items())}, flush=True)
+        # Passive check: what is ALREADY listening on the pod before our servers
+        # start? (8081 was found occupied by the base image's nginx.)
+        ss = fleet.ssh(pod, "ss -tlnp 2>/dev/null | awk '{print $4, $6}' | sort -u", check=False).stdout
+        print("  pod pre-existing TCP listeners:\n" + "\n".join(
+            "    " + ln for ln in ss.splitlines() if ln.strip()), flush=True)
 
         up_mibps = iperf(fleet, pod, reverse=False)
         down_mibps = iperf(fleet, pod, reverse=True)
