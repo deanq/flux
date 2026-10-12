@@ -53,6 +53,45 @@ from this inversion of flux's current direct-or-hang model.
   workload (today: 13–18× slower).
 - No regression to the existing `--direct` same-DC/LAN fast path.
 
+## Prior art: relationship to Thruflux
+
+flux was originally inspired by Thruflux
+(https://github.com/samsungplay/Thruflux), and the 2026-10-07 design borrowed
+its NAT model wholesale. This spec **keeps** what Thruflux got right and
+**deliberately diverges** in the two places our benchmarks proved that model
+fails on Runpod.
+
+Keep (shared with Thruflux):
+- QUIC-over-UDP transport with end-to-end encryption.
+- Large, tunable flow-control windows and UDP buffers for high-BDP paths.
+- "Prefer direct for throughput; relay when direct is unavailable."
+
+Diverge (this is the point of the work):
+- **NAT: Thruflux is hole-punch-first with TURN fallback; we are
+  relay-first with background upgrade to direct.** Thruflux assumes
+  hole-punching usually succeeds and TURN is a rare exception. On Runpod's
+  static DNAT that assumption is false — ICE/TURN ephemeral ports are never
+  forwarded, so the "fallback" never arrives and `flux recv` hangs. We make a
+  DERP-like relay (reached *outbound* over WSS/443, which DNAT always allows)
+  the connectivity floor, and treat direct as the upgrade. We also replace
+  **TURN** (same ephemeral-port problem) with an opaque datagram forwarder.
+- **Congestion: Thruflux is multi-stream over ONE connection; we use N
+  independent connections.** Multiple QUIC streams still share one
+  connection's congestion window and loss recovery — which is flux's current
+  design and exactly what collapsed 39→0.3 MiB/s at 0.5% loss @100ms.
+  Thruflux therefore does *not* solve fix #2; N connections (N windows) is a
+  conscious departure.
+
+Adopt from Thruflux (folded into this spec):
+- Its tunable surface — `--udp-buffer-bytes`, max-streams-per-conn, and a
+  connection-count knob — mapped onto our CLI (see §5) for operator parity.
+- Its published relay cost (TURN-relayed 10 GiB in 5m40s vs 2m20s direct,
+  ~2.4×) is real-world support for our "relay is correctness, not speed"
+  tradeoff (see Tradeoffs).
+
+Note Thruflux is C++ (msquic-class performance); flux is Go, so our datapath
+parity comes from batched syscalls (§4) rather than a faster QUIC core.
+
 ## Non-goals (YAGNI)
 
 - No WireGuard pivot; flux remains the reliability layer carrying its own
@@ -197,7 +236,13 @@ handling).
 ### 5. `cmd/flux` — wiring
 
 - New flags: `--relay-url`, `--conns N` (default N chosen from a small
-  constant, e.g. 4–8, env-overridable `FLUX_CONNS`).
+  constant, e.g. 4–8, env-overridable `FLUX_CONNS`). For operator parity with
+  Thruflux's tunable surface: `--udp-buffer-bytes` (default 8 MiB, matching
+  Thruflux) and `--max-streams-per-conn` (streams opened per connection); the
+  existing `FLUX_QUIC_{CONN,STREAM}_WINDOW_MB` windows stay. `--conns` is our
+  connection-count analog of Thruflux's `--total-streams`, at connection
+  granularity so each adds an independent congestion window rather than
+  another stream on a shared one.
 - New subcommand `flux relay --listen` (runs `pkg/relay.Server`), analogous
   to `flux signal`. `--dev` accepts any API key for local runs.
 - `flux send/recv` and `--direct` paths use the `*Multi` entry points.
@@ -221,6 +266,10 @@ handling).
   there. You get them on the direct UDP path. This is deliberate: a completed
   transfer at relay speed beats a 150s hang, and the common Runpod pod↔pod
   case upgrades to direct. A future multipath relay is out of scope.
+  Thruflux's own numbers bound the cost: its TURN-relayed 10 GiB transfer ran
+  5m40s vs 2m20s direct (~2.4× slower) yet stayed competitive with
+  traditional tools — i.e., a relay-speed completion is an acceptable floor,
+  and the hang we are replacing is not.
 - **Relay bandwidth cost.** Traffic that stays on the relay consumes relay
   egress. Acceptable for a fallback; document that the relay should be placed
   on a fat link and that direct is the expected steady state.
