@@ -14,9 +14,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -25,11 +28,21 @@ import (
 	"github.com/pion/ice/v4"
 	"github.com/pion/stun/v4"
 	"github.com/quic-go/quic-go"
+	"github.com/runpod/flux/pkg/relay"
 	"github.com/runpod/flux/pkg/signalproto"
 )
 
 // alpn is the QUIC application protocol negotiated between Flux peers.
 const alpn = "flux/1"
+
+// directSilenceWindow is how long a promoted direct path may receive nothing
+// before the switchConn reverts to the relay floor.
+const directSilenceWindow = 5 * time.Second
+
+// virtualRemote is the stable address QUIC sees for every relay-backed conn.
+// Relay paths are point-to-point and ignore it; it exists only so quic-go has a
+// fixed peer address and never triggers path migration across a promote/revert.
+var virtualRemote = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
 
 // TURNServer describes a TURN relay for ICE fallback.
 type TURNServer struct {
@@ -41,11 +54,13 @@ type TURNServer struct {
 // Config parameterizes a Connect call.
 type Config struct {
 	SignalURL string           // ws(s):// URL of the signaling server
-	APIKey    string           // Runpod API key (sent only to the signaling server)
+	RelayURL  string           // ws(s):// URL of the datagram relay (data floor)
+	APIKey    string           // Runpod API key (sent only to the signaling/relay servers)
 	Code      string           // transfer code selecting the room
 	Role      signalproto.Role // RoleSender or RoleReceiver
 	STUN      []string         // optional STUN server URLs
 	TURN      []TURNServer     // optional TURN relays
+	Conns     int              // desired number of QUIC connections (ConnectMulti)
 }
 
 // Connect performs signaling + NAT traversal and returns an established QUIC
@@ -191,6 +206,323 @@ func Connect(ctx context.Context, cfg Config) (conn *quic.Conn, err error) {
 	// Signaling is no longer needed once QUIC is up.
 	ws.Close(websocket.StatusNormalClosure, "")
 	return conn, nil
+}
+
+// ConnectMulti establishes n mutually-authenticated QUIC connections, relay
+// first. It dials the datagram relay for an immediate data floor (which NAT
+// always permits), brokers cert fingerprints over the signaling server, and
+// brings up n switchConn-backed QUIC conns — each riding one relay path. The
+// conns are usable the instant this returns; a background probe per
+// establishment attempts a direct upgrade and, on a validated direct path,
+// promotes the switchConn (QUIC never observes the swap). The effective n is
+// negotiated to the minimum both peers asked for. n<=1 preserves today's
+// single-conn Connect path.
+func ConnectMulti(ctx context.Context, cfg Config, n int) ([]*quic.Conn, error) {
+	if n <= 1 {
+		conn, err := Connect(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		return []*quic.Conn{conn}, nil
+	}
+	if cfg.RelayURL == "" {
+		return nil, fmt.Errorf("connect: ConnectMulti requires cfg.RelayURL")
+	}
+
+	cert, selfFP, err := genCert()
+	if err != nil {
+		return nil, err
+	}
+
+	// Data floor: one relay WebSocket shared by every conn's Path.
+	rc, err := relay.Dial(ctx, cfg.RelayURL, cfg.APIKey, cfg.Code, cfg.Role)
+	if err != nil {
+		return nil, fmt.Errorf("connect: relay dial: %w", err)
+	}
+	success := false
+	defer func() {
+		if !success {
+			rc.Close()
+		}
+	}()
+
+	// Broker the peer's cert fingerprint over the signaling server, and (only
+	// when STUN is configured) hand back a background direct-upgrade probe.
+	peerFP, probe, err := brokerAndProbe(ctx, cfg, selfFP)
+	if err != nil {
+		return nil, err
+	}
+
+	// Conn 0 first: it carries flux's control stream and the n handshake.
+	sc0 := newSwitchConn(rc.Path(0), virtualRemote)
+	conn0, err := quicOverSwitch(ctx, cfg.Role, sc0, cert, peerFP)
+	if err != nil {
+		return nil, fmt.Errorf("connect: relay conn 0: %w", err)
+	}
+
+	effN, err := negotiateConns(ctx, cfg.Role, conn0, n)
+	if err != nil {
+		conn0.CloseWithError(0, "")
+		return nil, fmt.Errorf("connect: negotiate conn count: %w", err)
+	}
+
+	conns := []*quic.Conn{conn0}
+	// connID i is DISTINCT per conn; relay paths are stateful on reuse.
+	for i := 1; i < effN; i++ {
+		sc := newSwitchConn(rc.Path(uint16(i)), virtualRemote)
+		c, cerr := quicOverSwitch(ctx, cfg.Role, sc, cert, peerFP)
+		if cerr != nil {
+			closeConns(conns)
+			return nil, fmt.Errorf("connect: relay conn %d: %w", i, cerr)
+		}
+		conns = append(conns, c)
+	}
+
+	// Background direct upgrade for conn 0 (no-op without STUN). The remaining
+	// conns ride the relay floor; see task-4-report for the multi-path note.
+	if probe != nil {
+		go probe(ctx, sc0)
+	}
+
+	// Release the shared relay socket once the caller is done.
+	go func() {
+		<-ctx.Done()
+		rc.Close()
+	}()
+	success = true
+	return conns, nil
+}
+
+// quicOverSwitch runs QUIC over a switchConn: the sender dials, the receiver
+// listens and accepts. The transport and switchConn are torn down with the conn.
+func quicOverSwitch(ctx context.Context, role signalproto.Role, sc *switchConn, cert tls.Certificate, peerFP string) (*quic.Conn, error) {
+	tr := &quic.Transport{Conn: sc}
+	qconf := quicConfig()
+
+	if role == signalproto.RoleSender {
+		conn, err := tr.Dial(ctx, sc.remote, clientTLS(cert, peerFP), qconf)
+		if err != nil {
+			tr.Close()
+			sc.Close()
+			return nil, err
+		}
+		go func() { <-conn.Context().Done(); tr.Close(); sc.Close() }()
+		return conn, nil
+	}
+
+	ln, err := tr.Listen(serverTLS(cert, peerFP), qconf)
+	if err != nil {
+		tr.Close()
+		sc.Close()
+		return nil, err
+	}
+	conn, err := ln.Accept(ctx)
+	if err != nil {
+		ln.Close()
+		tr.Close()
+		sc.Close()
+		return nil, err
+	}
+	go func() { <-conn.Context().Done(); ln.Close(); tr.Close(); sc.Close() }()
+	return conn, nil
+}
+
+// negotiateConns exchanges each peer's desired conn count over a dedicated bidi
+// stream on conn 0 and returns the minimum. The sender opens the stream (it is
+// stream 0, accepted before flux's control stream); the receiver accepts it.
+func negotiateConns(ctx context.Context, role signalproto.Role, conn *quic.Conn, want int) (int, error) {
+	var stream *quic.Stream
+	var err error
+	if role == signalproto.RoleSender {
+		stream, err = conn.OpenStreamSync(ctx)
+	} else {
+		stream, err = conn.AcceptStream(ctx)
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer stream.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = stream.SetDeadline(dl)
+	}
+
+	mine := make([]byte, 4)
+	binary.BigEndian.PutUint32(mine, uint32(want))
+	peer := make([]byte, 4)
+
+	if role == signalproto.RoleSender {
+		if _, err := stream.Write(mine); err != nil {
+			return 0, err
+		}
+		if _, err := io.ReadFull(stream, peer); err != nil {
+			return 0, err
+		}
+	} else {
+		if _, err := io.ReadFull(stream, peer); err != nil {
+			return 0, err
+		}
+		if _, err := stream.Write(mine); err != nil {
+			return 0, err
+		}
+	}
+
+	eff := min(want, int(binary.BigEndian.Uint32(peer)))
+	if eff < 1 {
+		eff = 1
+	}
+	return eff, nil
+}
+
+// brokerAndProbe performs fingerprint brokering over the signaling server and
+// returns the peer's fingerprint. When STUN is configured it also returns a
+// background probe that runs an ICE agent and, on a validated direct path,
+// promotes the given switchConn; without STUN it returns a nil probe and closes
+// the signaling socket before returning (pure relay).
+func brokerAndProbe(ctx context.Context, cfg Config, selfFP string) (string, func(context.Context, *switchConn), error) {
+	urls, err := gatherURLs(cfg)
+	if err != nil {
+		return "", nil, err
+	}
+
+	var agent *ice.Agent
+	var ufrag, pwd string
+	if len(urls) > 0 {
+		agent, err = ice.NewAgent(&ice.AgentConfig{
+			Urls:           urls,
+			NetworkTypes:   []ice.NetworkType{ice.NetworkTypeUDP4},
+			CandidateTypes: candidateTypes(urls),
+		})
+		if err != nil {
+			return "", nil, fmt.Errorf("connect: new ICE agent: %w", err)
+		}
+		ufrag, pwd, err = agent.GetLocalUserCredentials()
+		if err != nil {
+			agent.Close()
+			return "", nil, fmt.Errorf("connect: local ICE credentials: %w", err)
+		}
+	}
+
+	ws, _, err := websocket.Dial(ctx, cfg.SignalURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + cfg.APIKey}},
+	})
+	if err != nil {
+		if agent != nil {
+			agent.Close()
+		}
+		return "", nil, fmt.Errorf("connect: dial signaling server: %w", err)
+	}
+	cleanup := func() {
+		ws.Close(websocket.StatusNormalClosure, "")
+		if agent != nil {
+			agent.Close()
+		}
+	}
+
+	var wsMu sync.Mutex
+	writeWS := func(m any) error {
+		b, encErr := signalproto.Encode(m)
+		if encErr != nil {
+			return encErr
+		}
+		wsMu.Lock()
+		defer wsMu.Unlock()
+		return ws.Write(ctx, websocket.MessageText, b)
+	}
+
+	if agent != nil {
+		if err := agent.OnCandidate(func(c ice.Candidate) {
+			if c != nil {
+				_ = writeWS(signalproto.Candidate{SDP: c.Marshal()})
+			}
+		}); err != nil {
+			cleanup()
+			return "", nil, fmt.Errorf("connect: OnCandidate: %w", err)
+		}
+	}
+
+	if err := writeWS(signalproto.Hello{
+		Code: cfg.Code, Role: cfg.Role, Fingerprint: selfFP, Ufrag: ufrag, Pwd: pwd,
+	}); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("connect: send hello: %w", err)
+	}
+
+	pairedCh := make(chan signalproto.Paired, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			_, b, rerr := ws.Read(ctx)
+			if rerr != nil {
+				select {
+				case errCh <- rerr:
+				default:
+				}
+				return
+			}
+			msg, derr := signalproto.Decode(b)
+			if derr != nil {
+				continue
+			}
+			switch m := msg.(type) {
+			case signalproto.Paired:
+				select {
+				case pairedCh <- m:
+				default:
+				}
+			case signalproto.Candidate:
+				if agent != nil {
+					if cand, cerr := ice.UnmarshalCandidate(m.SDP); cerr == nil {
+						_ = agent.AddRemoteCandidate(cand)
+					}
+				}
+			case signalproto.Error:
+				select {
+				case errCh <- fmt.Errorf("connect: signaling error: %s", m.Reason):
+				default:
+				}
+				return
+			}
+		}
+	}()
+
+	var peer signalproto.Paired
+	select {
+	case peer = <-pairedCh:
+	case err = <-errCh:
+		cleanup()
+		return "", nil, err
+	case <-ctx.Done():
+		cleanup()
+		return "", nil, ctx.Err()
+	}
+
+	if agent == nil {
+		cleanup() // signaling no longer needed; floor is the relay
+		return peer.Fingerprint, nil, nil
+	}
+
+	probe := func(pctx context.Context, sc *switchConn) {
+		defer cleanup()
+		if err := agent.GatherCandidates(); err != nil {
+			return
+		}
+		var iceConn *ice.Conn
+		var derr error
+		if cfg.Role == signalproto.RoleSender {
+			iceConn, derr = agent.Dial(pctx, peer.Ufrag, peer.Pwd)
+		} else {
+			iceConn, derr = agent.Accept(pctx, peer.Ufrag, peer.Pwd)
+		}
+		if derr != nil {
+			return
+		}
+		sc.addDirect(newPacketConn(iceConn, sc.remote))
+		sc.promote()
+		go sc.watchSilence(directSilenceWindow)
+		<-pctx.Done()
+		iceConn.Close()
+	}
+	return peer.Fingerprint, probe, nil
 }
 
 func quicOverICE(ctx context.Context, role signalproto.Role, iceConn *ice.Conn, cert tls.Certificate, peerFP string) (*quic.Conn, error) {

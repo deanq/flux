@@ -9,7 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -122,4 +125,124 @@ func ListenDirect(ctx context.Context, udpAddr string, cert tls.Certificate, pee
 	}
 	go func() { <-conn.Context().Done(); ln.Close() }()
 	return conn, nil
+}
+
+// consecutivePorts parses base (host:port) into n addresses on consecutive
+// ports starting at the base port, preserving caller order.
+func consecutivePorts(base string, n int) ([]string, error) {
+	host, portStr, err := net.SplitHostPort(base)
+	if err != nil {
+		return nil, fmt.Errorf("connect: parse addr %q: %w", base, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return nil, fmt.Errorf("connect: parse port %q: %w", portStr, err)
+	}
+	addrs := make([]string, n)
+	for i := 0; i < n; i++ {
+		addrs[i] = net.JoinHostPort(host, strconv.Itoa(port+i))
+	}
+	return addrs, nil
+}
+
+// closeConns tears down every non-nil conn (best-effort).
+func closeConns(conns []*quic.Conn) {
+	for _, c := range conns {
+		if c != nil {
+			c.CloseWithError(0, "")
+		}
+	}
+}
+
+// DialDirectMulti dials n QUIC connections as the client, one per consecutive
+// UDP port starting at addr's base port, all pinning the same shared cert and
+// peerFP. The returned conns are index-aligned with the ports (stable order).
+// Every conn is torn down when ctx is done.
+func DialDirectMulti(ctx context.Context, addr string, cert tls.Certificate, peerFP string, n int) ([]*quic.Conn, error) {
+	if n < 1 {
+		n = 1
+	}
+	addrs, err := consecutivePorts(addr, n)
+	if err != nil {
+		return nil, err
+	}
+	conns := make([]*quic.Conn, n)
+	for i, a := range addrs {
+		c, derr := DialDirect(ctx, a, cert, peerFP)
+		if derr != nil {
+			closeConns(conns)
+			return nil, fmt.Errorf("connect: dial conn %d of %d: %w", i, n, derr)
+		}
+		conns[i] = c
+	}
+	go func() { <-ctx.Done(); closeConns(conns) }()
+	return conns, nil
+}
+
+// ListenDirectMulti binds n QUIC listeners on consecutive UDP ports starting at
+// udpAddr's base port and accepts one connection on each, all pinning the same
+// shared cert and peerFP. The returned conns are index-aligned with the ports
+// (stable order). Every conn/listener is torn down when ctx is done.
+func ListenDirectMulti(ctx context.Context, udpAddr string, cert tls.Certificate, peerFP string, n int) ([]*quic.Conn, error) {
+	if n < 1 {
+		n = 1
+	}
+	addrs, err := consecutivePorts(udpAddr, n)
+	if err != nil {
+		return nil, err
+	}
+
+	// Bind every listener up front so all ports are ready before the dialer
+	// starts connecting (avoids an accept/dial ordering race across ports).
+	lns := make([]*quic.Listener, n)
+	closeLns := func() {
+		for _, ln := range lns {
+			if ln != nil {
+				ln.Close()
+			}
+		}
+	}
+	for i, a := range addrs {
+		ln, lerr := quic.ListenAddr(a, serverTLS(cert, peerFP), directQUICConfig())
+		if lerr != nil {
+			closeLns()
+			return nil, fmt.Errorf("connect: direct listen %s: %w", a, lerr)
+		}
+		lns[i] = ln
+	}
+
+	conns := make([]*quic.Conn, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range lns {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			c, aerr := lns[i].Accept(ctx)
+			if aerr != nil {
+				errs[i] = aerr
+				return
+			}
+			conns[i] = c
+		}(i)
+	}
+	wg.Wait()
+	for i, e := range errs {
+		if e != nil {
+			closeConns(conns)
+			closeLns()
+			return nil, fmt.Errorf("connect: direct accept conn %d of %d: %w", i, n, e)
+		}
+	}
+
+	// A listener owns its UDP socket, so close it only after its conn ends.
+	for i, c := range conns {
+		ln := lns[i]
+		go func(c *quic.Conn, ln *quic.Listener) {
+			<-c.Context().Done()
+			ln.Close()
+		}(c, ln)
+	}
+	go func() { <-ctx.Done(); closeConns(conns) }()
+	return conns, nil
 }
