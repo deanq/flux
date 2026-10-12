@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"lukechampine.com/blake3"
 )
@@ -368,5 +369,20 @@ func finishReceiver(ctrl io.ReadWriter, resumeDir string, rec *ResumeRecord) err
 	if err := WriteControl(ctrl, AllDone{OK: true}); err != nil {
 		return err
 	}
-	return rec.Delete(resumeDir)
+	if err := rec.Delete(resumeDir); err != nil {
+		return err
+	}
+	// Linger until the sender has read AllDone and closed the connection from
+	// its side. Our caller closes the connection as soon as we return; without
+	// this wait that close (QUIC CONNECTION_CLOSE, code 0 "bye") races the
+	// sender's read of AllDone over a high-latency path, and the sender
+	// misreports the graceful close as a protocol error and exits non-zero even
+	// though every byte arrived. We keep reading the control stream — which
+	// carries no more messages — until the sender's close unblocks it, bounded
+	// so a vanished sender can never hang us.
+	if d, ok := ctrl.(readDeadliner); ok {
+		d.SetReadDeadline(time.Now().Add(10 * time.Second))
+	}
+	_, _ = ctrl.Read(make([]byte, 1))
+	return nil
 }
