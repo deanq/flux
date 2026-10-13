@@ -88,6 +88,79 @@ func TestE2ELocalSubprocess(t *testing.T) {
 	}
 }
 
+// TestE2EDirectInvertedRoles proves the dial/listen role is independent of
+// send/recv: the SENDER listens (QUIC server) and the RECEIVER dials (QUIC
+// client), which is the NAT'd-client-download path — a client behind NAT dials
+// out to a public pod and the pod pushes the file back over that connection.
+func TestE2EDirectInvertedRoles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping subprocess E2E in -short mode")
+	}
+
+	bin := filepath.Join(t.TempDir(), "flux")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		t.Fatalf("build flux: %v", err)
+	}
+
+	certDir := t.TempDir()
+	certPath := filepath.Join(certDir, "cert.pem")
+	keyPath := filepath.Join(certDir, "key.pem")
+	keygen := exec.Command(bin, "keygen", certPath, keyPath)
+	keygen.Stderr = os.Stderr
+	if err := keygen.Run(); err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+
+	srcRoot := t.TempDir()
+	content := bytes.Repeat([]byte("inverted-roles!"), 5000) // ~75 KB
+	srcFile := filepath.Join(srcRoot, "payload.bin")
+	if err := os.WriteFile(srcFile, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+
+	port := freePort(t)
+	listenAddr := fmt.Sprintf("127.0.0.1:%d", port)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+
+	env := append(os.Environ(), "RUNPOD_API_KEY=test-key")
+
+	// Sender LISTENS (QUIC server) and pushes once the receiver dials in.
+	send := exec.CommandContext(ctx, bin, "send", srcFile,
+		"--direct", "--listen", listenAddr, "--cert", certPath, "--key", keyPath)
+	send.Env = env
+	send.Stderr = os.Stderr
+	if err := send.Start(); err != nil {
+		t.Fatalf("start send: %v", err)
+	}
+	defer send.Process.Kill()
+	time.Sleep(500 * time.Millisecond) // let the sender bind its UDP listener
+
+	// Receiver DIALS the sender (QUIC client) to pull the file.
+	recv := exec.CommandContext(ctx, bin, "recv", dest,
+		"--direct", "--peer", listenAddr, "--cert", certPath, "--key", keyPath)
+	recv.Env = env
+	recv.Stderr = os.Stderr
+	if err := recv.Run(); err != nil {
+		t.Fatalf("recv (dialing) failed: %v", err)
+	}
+	if err := send.Wait(); err != nil {
+		t.Fatalf("send (listening) failed: %v", err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(dest, "payload.bin"))
+	if err != nil {
+		t.Fatalf("read transferred file: %v", err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Errorf("transferred content mismatch: got %d bytes want %d", len(got), len(content))
+	}
+}
+
 func freePort(t *testing.T) int {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")

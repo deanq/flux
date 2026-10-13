@@ -139,6 +139,17 @@ func TestSplitPeers(t *testing.T) {
 	}
 }
 
+func TestDirectRoleByPeerPresence(t *testing.T) {
+	// Connection role (dial vs listen) is decided by --peer presence, not by
+	// send/recv, so a NAT'd client can dial to receive and a pod can listen to send.
+	if r := parseTF(t, "--direct", "--peer", "1.2.3.4:7000").directRole(); r != roleDial {
+		t.Errorf("--peer set: got %v, want roleDial", r)
+	}
+	if r := parseTF(t, "--direct").directRole(); r != roleListen {
+		t.Errorf("no --peer: got %v, want roleListen", r)
+	}
+}
+
 func TestMaxStreamsPerConnScalesByConns(t *testing.T) {
 	t.Setenv("FLUX_CONNS", "")
 	cases := []struct {
