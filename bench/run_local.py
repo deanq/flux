@@ -8,10 +8,14 @@ croc-based transfer) — plus an iperf3 ceiling.
 Two directions, and NAT makes them asymmetric for Flux:
 
   * UPLOAD (local -> pod): Flux `--direct` dials the pod's public UDP port. Clean.
-  * DOWNLOAD (pod -> local): the pod cannot dial a NAT'd laptop. `flux-relay`
-    (new) runs `flux signal` + `flux relay` on the pod and the Mac dials out over
-    TCP with --conns N, so it completes. `flux` is the old ICE/TURN baseline
-    (known to hang on Runpod's static DNAT).
+  * DOWNLOAD (pod -> local): the pod cannot dial a NAT'd laptop, so the Mac
+    dials out instead. `flux-direct` (new) is the fast path: the pod runs
+    `flux send --direct --listen` and the Mac runs `flux recv --direct --peer`,
+    dialing the pod's public UDP ports and pulling the file over its own
+    outbound connection — direct QUIC, no relay (the dial/listen role is
+    decoupled from send/recv). `flux-relay` runs `flux signal` + `flux relay`
+    on the pod and the Mac dials out over TCP; it completes but is relay-bound.
+    `flux` is the old ICE/TURN baseline (hangs on Runpod's static DNAT).
   * `flux-nconn` (upload): --direct --conns N; container ports 7000..7000+N-1,
     dialed via an explicit --peer list of their (arbitrary) mapped public ports.
   Env: BENCH_CONNS=4, BENCH_UDP_BATCH=1, BENCH_UP_TOOLS, BENCH_DOWN_TOOLS.
@@ -256,6 +260,37 @@ def down_flux(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
         _kill(signal)
 
 
+def down_flux_direct(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
+    """Direct download: the NAT'd Mac DIALS the pod's public UDP ports to receive.
+
+    The pod runs `flux send --direct --listen` (QUIC server) and pushes once the
+    Mac connects; the Mac runs `flux recv --direct --peer` (QUIC client), dialing
+    out through its own NAT. No relay, no inbound reachability to the Mac — the
+    capability unlocked by decoupling the dial/listen role from send/recv. Mapped
+    public ports are arbitrary, so pass an explicit --peer list in container-port
+    order (index-aligned with the pod's 7000, 7001, ... listeners).
+    """
+    missing = [BASE_UDP + i for i in range(FLUX_CONNS) if BASE_UDP + i not in pod.pub]
+    if missing:
+        raise RuntimeError(f"container UDP ports not mapped on pod: {missing}")
+    peers = ",".join(f"{pod.public_ip}:{pod.pub[BASE_UDP + i][1]}" for i in range(FLUX_CONNS))
+    send = fleet.ssh_bg(pod, f"{FLUX_ENV} flux send {podsrc} --direct --listen :{BASE_UDP} "
+                             f"--conns {FLUX_CONNS} --cert {CERT} --key {KEY} "
+                             f">/root/flux_send.log 2>&1")
+    try:
+        time.sleep(3)  # let the pod bind its UDP listeners before the Mac dials
+        t0 = time.monotonic()
+        try:
+            loc(f"{FLUX_ENV} {FLUX} recv {dst} --direct --peer {peers} "
+                f"--conns {FLUX_CONNS} --cert {LCERT} --key {LKEY}", timeout=600)
+        except Exception as e:
+            slog = fleet.ssh(pod, "tail -5 /root/flux_send.log", check=False).stdout.strip()
+            raise RuntimeError(f"{e} | pod send: {slog[:300]}")
+        return time.monotonic() - t0
+    finally:
+        _kill(send)
+
+
 def down_flux_relay(fleet, pod, dst: Path, name: str, podsrc: str) -> float:
     """Relay-first download: pod -> NAT'd Mac, no ICE/TURN, no inbound UDP.
 
@@ -371,7 +406,8 @@ def _await_code(read_log, tries: int = 60) -> str:
 
 
 UP = {"flux": up_flux, "flux-nconn": up_flux_nconn, "scp": up_scp, "rsync": up_rsync, "rclone": up_rclone, "runpodctl": up_runpodctl}
-DOWN = {"flux": down_flux, "flux-relay": down_flux_relay, "http-ntcp": down_http, "scp": down_scp, "rsync": down_rsync,
+DOWN = {"flux": down_flux, "flux-direct": down_flux_direct, "flux-relay": down_flux_relay,
+        "http-ntcp": down_http, "scp": down_scp, "rsync": down_rsync,
         "rclone": down_rclone, "runpodctl": down_runpodctl}
 
 
@@ -392,9 +428,9 @@ def main() -> int:
     subprocess.run([FLUX, "keygen", str(LCERT), str(LKEY)], check=True, stderr=subprocess.DEVNULL)
 
     up_tools = ["flux", "flux-nconn", "scp", "rsync", "rclone", "runpodctl"]
-    down_tools = ["flux-relay", "flux", "http-ntcp", "scp", "rsync", "rclone", "runpodctl"]
+    down_tools = ["flux-direct", "flux-relay", "flux", "http-ntcp", "scp", "rsync", "rclone", "runpodctl"]
     if smoke:  # skip the old ICE `flux` download (up to 150s hang per rep)
-        down_tools = ["flux-relay", "http-ntcp", "runpodctl"]
+        down_tools = ["flux-direct", "flux-relay", "http-ntcp", "runpodctl"]
     if os.environ.get("BENCH_UP_TOOLS"):
         up_tools = os.environ["BENCH_UP_TOOLS"].split(",")
     if os.environ.get("BENCH_DOWN_TOOLS"):
@@ -524,6 +560,21 @@ def gate(out: dict) -> None:
     if base and got:
         print(f"  GATE down flux-relay within 2x of http-ntcp: "
               f"{'PASS' if within_factor(got, base, 2.0) else 'FAIL'} ({got:.1f} vs {base:.1f} MiB/s)")
+
+    # Direct download (Mac dials the pod to receive) is the headline capability:
+    # it must complete, and it should crush the relay path on speed.
+    direct = [r for r in out["results"] if r["dir"] == "down" and r["tool"] == "flux-direct"]
+    if direct:
+        try:
+            for r in direct:
+                assert_completed(r)
+            print("  GATE down flux-direct completes (NAT'd Mac dials pod to receive): PASS")
+        except BenchFailure as e:
+            print(f"  GATE down flux-direct completes: FAIL ({e})")
+        d_got = median_mibps(direct)
+        if d_got and got:
+            print(f"  GATE down flux-direct beats flux-relay: "
+                  f"{'PASS' if d_got > got else 'FAIL'} ({d_got:.1f} vs relay {got:.1f} MiB/s)")
 
 
 if __name__ == "__main__":
