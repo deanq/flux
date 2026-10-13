@@ -99,14 +99,23 @@ the incumbent does not.
 
 ### Local dev-box ↔ pod (this Mac ↔ US-KS-2 pod)
 
-- **Download to a NAT'd Mac now COMPLETES** via the relay-first path — the
-  capability that was architecturally impossible before (ICE/TURN can't
-  traverse Runpod's static DNAT). Gate: **PASS** (was a 150 s hang).
-- Relay download throughput is low (~4.3 MiB/s vs ~56 downlink): a NAT'd
-  download must traverse the single-WebSocket relay, whose drop-on-full queue
-  injects loss that QUIC backs off on. This path is for **connectivity**, not
-  speed; `runpodctl` (which also relays) still saturates the downlink and
-  remains the right tool for fast NAT'd downloads.
+- **Download to a NAT'd Mac is now fast AND direct — `flux-direct`.** Decoupling
+  the QUIC dial/listen role from send/recv lets the NAT'd Mac *dial out* to the
+  pod to **receive**: the pod runs `flux send --direct --listen` and the Mac runs
+  `flux recv --direct --peer`, pulling the file over its own outbound connection.
+  No relay, no inbound reachability to the Mac, no ICE/TURN. Measured **22.9 MiB/s
+  vs 4.2 for the relay (5.4×)** on a 2-vCPU pod with a 50 MiB/s downlink, verified
+  (sha match). It beat every other download tool in the run — http-ntcp 19.9,
+  **runpodctl 13.4** (the tool we had previously recommended), flux-relay 4.2.
+  Gates: **flux-direct completes PASS**, **flux-direct beats flux-relay PASS**.
+- Why this works on Runpod when hole-punching doesn't: the pod's declared public
+  UDP ports *are* the rendezvous, and the client's outbound dial opens the NAT
+  return path the pod's data rides back on. No ephemeral-port hole-punch (which
+  Runpod's static DNAT blocks) is needed.
+- flux-direct on 2 vCPU is send-side QUIC-crypto CPU-bound (22.9 of a 50 MiB/s
+  downlink); it scales with pod vCPU like the cross-DC results below.
+- **`flux-relay` remains the fallback for the NAT↔NAT case** (neither end
+  reachable): it completes but is single-WebSocket relay-bound (~4 MiB/s).
 - Upload is uplink-bound; no transport wins (unchanged conclusion).
 
 ## Recommendation
@@ -121,9 +130,13 @@ the incumbent does not.
   higher peak on small transfers that complete — but HTTP still fails the big
   model, so flux-nconn remains the only option that finishes it. Prefer more
   vCPU over the N-TCP transport if the big workload matters.
-- **For NAT'd dev-box downloads**, use `runpodctl`; flux's relay now *works* but
-  is relay-bound and not competitive on speed. flux's relay value is
-  connectivity (pods/boxes with no inbound reachability), not MiB/s.
+- **For NAT'd dev-box downloads from a (public) pod, use `flux-direct`**: the
+  client dials the pod's public UDP ports to receive, direct QUIC, no relay. It
+  measured 22.9 MiB/s — 5.4× flux-relay and ahead of runpodctl (13.4) and
+  http-ntcp (19.9) — and scales with pod vCPU. This supersedes the earlier
+  "use runpodctl for NAT'd downloads" recommendation whenever the pod is
+  publicly reachable (the common case). Reserve `flux-relay` for the NAT↔NAT
+  case where neither end is reachable; there it provides connectivity, not speed.
 - **Security:** flux keeps end-to-end QUIC/TLS 1.3 with fingerprint pinning on
   every connection and relay; the "secure transport" goal is met without the
   plaintext exposure of the current HTTP transport.
